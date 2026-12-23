@@ -13,7 +13,7 @@ struct GroupSeed {
 
 /// Decides who is responsible for each process.
 ///
-/// Order: the nearest agent ancestor; an agent named in the process's environment (detached work);
+/// Order: the nearest agent ancestor; the installed app it belongs to; an agent named in the process's environment (detached work);
 /// a session that has exited (orphaned work); the nearest app ancestor; the system; else the
 /// launchd job that started it.
 struct Attribution {
@@ -49,6 +49,8 @@ struct Attribution {
             }
             return agentGroup(pid: agentPid, conductor: conductor, git: git)
         }
+        // An installed app an agent happened to open is yours, not the agent's work, though it inherited the agent's environment.
+        if let app = installedApp(of: process.pid) { return appGroup(app) }
         let detachedFrom = process.env["CLAUDE_PID"].flatMap(Int32.init).flatMap { classifications[$0]?.agentTool != nil ? $0 : nil }
             ?? Self.sessionId(process).flatMap { agentBySession[$0] }
         if let agentPid = detachedFrom {
@@ -60,10 +62,7 @@ struct Attribution {
         }
         if let appPid = nearestAncestor(of: process.pid, where: { classifications[$0]?.icon.hasPrefix("a:") == true }),
            let bundle = classifications[appPid]?.icon.dropFirst(2) {
-            let id = "app:\(bundle)"
-            let name = ((String(bundle) as NSString).lastPathComponent as NSString).deletingPathExtension
-            remember(GroupSeed(id: id, kind: .app, title: name, icon: "a:\(bundle)"))
-            return id
+            return appGroup(String(bundle))
         }
         if process.uid != myUid {
             remember(GroupSeed(id: "system", kind: .system, title: "System", subtitle: "Processes owned by macOS", icon: "a:/System/Applications/System Settings.app"))
@@ -71,10 +70,22 @@ struct Attribution {
         }
         let root = launchRoot(of: process.pid)
         let rootProcess = byPid[root]
-        let label = rootProcess.map { classifications[$0.pid]?.label ?? $0.name } ?? process.name
+        let label = rootProcess.map { classifications[$0.pid].map { $0.role ?? $0.label } ?? $0.name } ?? process.name
         let id = "job:\(root)"
         remember(GroupSeed(id: id, kind: .other, title: label, icon: classifications[root]?.icon ?? "x", folder: rootProcess?.cwd))
         return id
+    }
+
+    private mutating func appGroup(_ bundle: String) -> String {
+        let id = "app:\(bundle)"
+        let name = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
+        remember(GroupSeed(id: id, kind: .app, title: name, icon: "a:\(bundle)"))
+        return id
+    }
+
+    private func installedApp(of pid: Int32) -> String? {
+        let owner = nearestAncestor(of: pid) { classifications[$0]?.icon.hasPrefix("a:/Applications/") == true }
+        return owner.flatMap { classifications[$0]?.icon.dropFirst(2) }.map(String.init)
     }
 
     private mutating func agentGroup(pid: Int32, conductor: ConductorStore, git: GitInfo) -> String {

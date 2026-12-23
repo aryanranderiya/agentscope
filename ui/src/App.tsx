@@ -1,8 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ContextMenu, type MenuEntry } from "./components/ContextMenu";
 import { Footer } from "./components/Footer";
+import { ProcessTable, processKey } from "./components/ProcessTable";
 import { buildRows, type Row, type Selection, Table } from "./components/Table";
-import { buildSections, type ColumnId, defaultSort, type SectionId, type Sort, TAB_COLUMNS } from "./model";
+import {
+  buildSections,
+  defaultSort,
+  flatProcesses,
+  PROCESS_COLUMNS,
+  type Scope,
+  type SectionId,
+  type Sort,
+  type SortColumn,
+  sum,
+  TAB_COLUMNS,
+} from "./model";
+import { bytesShort, integer, pct } from "./format";
 import type { Metric, Proc, Snapshot } from "./types";
 import { useSnapshot } from "./useSnapshot";
 
@@ -12,6 +25,23 @@ const TABS: { id: Metric; label: string }[] = [
   { id: "energy", label: "Energy" },
   { id: "disk", label: "Disk" },
 ];
+
+type View = "processes" | "owners";
+
+const VIEWS: { id: View; label: string }[] = [
+  { id: "processes", label: "Processes" },
+  { id: "owners", label: "By Owner" },
+];
+
+const SCOPES: { id: Scope; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "agents", label: "Agents" },
+  { id: "apps", label: "Apps" },
+  { id: "system", label: "System" },
+];
+
+/** Rows drawn before "Show more"; past this every process is idle. */
+const PROCESS_LIMIT = 100;
 
 interface NativeBridge {
   webkit?: { messageHandlers?: { window?: { postMessage: (message: string) => void } } };
@@ -32,6 +62,10 @@ async function signal(pids: number[], kind: "TERM" | "KILL") {
 
 export function App() {
   const { snapshot, connection } = useSnapshot();
+  const [view, setView] = useState<View>("processes");
+  const [scope, setScope] = useState<Scope>("all");
+  const [ownerId, setOwnerId] = useState<string | null>(null);
+  const [showAllProcesses, setShowAllProcesses] = useState(false);
   const [metric, setMetric] = useState<Metric>("cpu");
   const [sort, setSort] = useState<Sort>(defaultSort("cpu"));
   const [filter, setFilter] = useState("");
@@ -55,6 +89,22 @@ export function App() {
     return buildRows(buildSections(snapshot.groups, sort, filter, showAll), procsByGroup, expanded, sort);
   }, [snapshot, sort, filter, showAll, procsByGroup, expanded]);
 
+  const processes = useMemo(
+    () =>
+      snapshot
+        ? flatProcesses(snapshot.processes, snapshot.groups, { scope, ownerId, text: filter }, sort)
+        : [],
+    [snapshot, scope, ownerId, filter, sort],
+  );
+  const shownProcesses = useMemo(
+    () => (showAllProcesses ? processes : processes.slice(0, PROCESS_LIMIT)),
+    [processes, showAllProcesses],
+  );
+  const targets = useMemo<NonNullable<Selection>[]>(
+    () => (view === "processes" ? shownProcesses.map(({ proc }) => ({ kind: "process", pid: proc.pid })) : rowTargets(rows)),
+    [view, shownProcesses, rows],
+  );
+
   const toggle = useCallback((id: string, open?: boolean) => {
     setExpanded((current) => {
       const next = new Set(current);
@@ -64,23 +114,40 @@ export function App() {
     });
   }, []);
 
-  useKeyboard(rows, selection, setSelection, toggle);
+  useKeyboard(targets, selection, setSelection, toggle);
 
   const chooseTab = (tab: Metric) => {
     setMetric(tab);
     setSort(defaultSort(tab));
   };
 
-  const sortBy = (column: ColumnId | "name") =>
+  const chooseView = (next: View) => {
+    setView(next);
+    setSort(defaultSort(metric));
+    setSelection(null);
+  };
+
+  const chooseScope = (next: Scope) => {
+    setScope(next);
+    setOwnerId(null);
+  };
+
+  const showOwner = (id: string) => {
+    setOwnerId(id);
+    setSelection(null);
+    setView("processes");
+  };
+
+  const sortBy = (column: SortColumn) =>
     setSort((current) =>
-      current.column === column ? { column, descending: !current.descending } : { column, descending: column !== "name" },
+      current.column === column ? { column, descending: !current.descending } : { column, descending: column !== "name" && column !== "owner" },
     );
 
   const openMenu = (event: React.MouseEvent, target: Selection) => {
     event.preventDefault();
     if (!snapshot || !target) return;
     setSelection(target);
-    setMenu({ x: event.clientX, y: event.clientY, entries: menuFor(target, snapshot, procsByGroup) });
+    setMenu({ x: event.clientX, y: event.clientY, entries: menuFor(target, snapshot, procsByGroup, showOwner) });
   };
 
   if (!snapshot) {
@@ -92,6 +159,8 @@ export function App() {
   }
 
   const agents = snapshot.groups.filter((g) => g.kind === "agent").length;
+  const owner = ownerId ? snapshot.groups.find((g) => g.id === ownerId) : undefined;
+  const totals = sum(processes.map(({ proc }) => proc));
   return (
     <div className="window">
       <header
@@ -103,20 +172,7 @@ export function App() {
           <span className="app-name">AgentScope</span>
           <span className="app-sub">{agents === 1 ? "1 agent" : `${agents} agents`}</span>
         </div>
-        <div className="segmented" role="tablist">
-          {TABS.map((tab) => (
-            <button
-              type="button"
-              role="tab"
-              key={tab.id}
-              aria-selected={metric === tab.id}
-              className={metric === tab.id ? "segment active" : "segment"}
-              onClick={() => chooseTab(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <Segmented options={TABS} value={metric} onChange={chooseTab} />
         <label className="search">
           <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden>
             <circle cx="5.5" cy="5.5" r="4.25" />
@@ -125,6 +181,45 @@ export function App() {
           <input type="search" placeholder="Search" value={filter} onChange={(event) => setFilter(event.target.value)} />
         </label>
       </header>
+      <div className="viewbar">
+        <Segmented options={VIEWS} value={view} onChange={chooseView} />
+        {view === "processes" && (
+          <>
+            <Segmented options={SCOPES} value={ownerId ? null : scope} onChange={chooseScope} />
+            {ownerId && (
+              <button type="button" className="owner-chip" title="Show every process again" onClick={() => setOwnerId(null)}>
+                {owner?.title ?? "Owner has exited"}
+                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden>
+                  <path d="M1 1l6 6M7 1l-6 6" />
+                </svg>
+              </button>
+            )}
+            <span className="view-totals">
+              {integer(processes.length)} processes, {pct(totals.cpuPct)}% CPU, {bytesShort(totals.memoryBytes)}
+            </span>
+          </>
+        )}
+      </div>
+      {view === "processes" ? (
+        <ProcessTable
+          rows={shownProcesses}
+          hidden={processes.length - shownProcesses.length}
+          all={snapshot.processes}
+          columns={PROCESS_COLUMNS[metric]}
+          metric={metric}
+          physicalMemory={snapshot.system.memory.physicalBytes}
+          sort={sort}
+          selection={selection}
+          expanded={expanded}
+          now={snapshot.takenAt}
+          onSort={sortBy}
+          onSelect={setSelection}
+          onToggle={toggle}
+          onOwner={showOwner}
+          onShowAll={() => setShowAllProcesses(true)}
+          onContextMenu={openMenu}
+        />
+      ) : (
       <Table
         rows={rows}
         columns={TAB_COLUMNS[metric]}
@@ -139,6 +234,7 @@ export function App() {
         onShowAll={(section) => setShowAll((current) => new Set(current).add(section))}
         onContextMenu={openMenu}
       />
+      )}
       <Footer system={snapshot.system} metric={metric} />
       {connection === "lost" && <div className="stale">Engine not responding; figures are stale</div>}
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
@@ -146,7 +242,39 @@ export function App() {
   );
 }
 
-function menuFor(target: NonNullable<Selection>, snapshot: Snapshot, procsByGroup: Map<string, Proc[]>): MenuEntry[] {
+function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: { id: T; label: string }[];
+  value: T | null;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="segmented" role="tablist">
+      {options.map((option) => (
+        <button
+          type="button"
+          role="tab"
+          key={option.id}
+          aria-selected={value === option.id}
+          className={value === option.id ? "segment active" : "segment"}
+          onClick={() => onChange(option.id)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function menuFor(
+  target: NonNullable<Selection>,
+  snapshot: Snapshot,
+  procsByGroup: Map<string, Proc[]>,
+  showOwner: (id: string) => void,
+): MenuEntry[] {
   const copy = (text: string) => navigator.clipboard.writeText(text);
   const reveal = (path: string) => fetch(`/api/reveal?path=${encodeURIComponent(path)}`, { method: "POST" });
   if (target.kind === "process") {
@@ -160,6 +288,7 @@ function menuFor(target: NonNullable<Selection>, snapshot: Snapshot, procsByGrou
             "separator" as const,
           ]
         : []),
+      { label: "Show Everything From This Owner", action: () => showOwner(proc.groupId) },
       ...(proc.cwd ? [{ label: "Show Folder in Finder", action: () => reveal(proc.cwd as string) }] : []),
       { label: "Copy Command", action: () => copy(proc.command || proc.name) },
       { label: `Copy PID ${proc.pid}`, action: () => copy(String(proc.pid)) },
@@ -181,26 +310,30 @@ function menuFor(target: NonNullable<Selection>, snapshot: Snapshot, procsByGrou
           "separator" as const,
         ]
       : []),
+    { label: "Show Its Processes", action: () => showOwner(group.id) },
     ...(group.folder ? [{ label: "Show Folder in Finder", action: () => reveal(group.folder as string) }] : []),
     ...(group.agent?.branch ? [{ label: "Copy Branch", action: () => copy(group.agent?.branch ?? "") }] : []),
   ];
 }
 
-/** Arrow keys move through rows, right and left open and close a group, Escape clears the selection. */
+function rowTargets(rows: Row[]): NonNullable<Selection>[] {
+  return rows.flatMap<NonNullable<Selection>>((row) =>
+    row.kind === "group"
+      ? [{ kind: "group", id: row.group.id }]
+      : row.kind === "proc"
+        ? [{ kind: "process", pid: row.proc.pid }]
+        : [],
+  );
+}
+
+/** Arrow keys move through rows, right and left open and close one, Escape clears the selection. */
 function useKeyboard(
-  rows: Row[],
+  targets: NonNullable<Selection>[],
   selection: Selection,
   setSelection: (selection: Selection) => void,
   toggle: (id: string, open?: boolean) => void,
 ) {
   useEffect(() => {
-    const targets = rows.flatMap<NonNullable<Selection>>((row) =>
-      row.kind === "group"
-        ? [{ kind: "group", id: row.group.id }]
-        : row.kind === "proc"
-          ? [{ kind: "process", pid: row.proc.pid }]
-          : [],
-    );
     const index = targets.findIndex((t) =>
       t.kind === "group" ? selection?.kind === "group" && selection.id === t.id : selection?.kind === "process" && selection.pid === t.pid,
     );
@@ -210,13 +343,13 @@ function useKeyboard(
         event.preventDefault();
         const next = Math.max(0, Math.min(targets.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
         setSelection(targets[next] ?? null);
-      } else if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && selection?.kind === "group") {
-        toggle(selection.id, event.key === "ArrowRight");
+      } else if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && selection) {
+        toggle(selection.kind === "group" ? selection.id : processKey(selection.pid), event.key === "ArrowRight");
       } else if (event.key === "Escape") {
         setSelection(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rows, selection, setSelection, toggle]);
+  }, [targets, selection, setSelection, toggle]);
 }

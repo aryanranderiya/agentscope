@@ -95,6 +95,9 @@ export interface Proc {
   command: string;
   startedAt: number;
   killable: boolean;
+  /** Absent while the process has stayed idle or small. */
+  cpuHistory?: number[];
+  memoryHistory?: number[];
 }
 
 export interface Snapshot {

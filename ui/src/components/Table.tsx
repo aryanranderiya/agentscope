@@ -8,6 +8,7 @@ import {
   type Section,
   type SectionId,
   type Sort,
+  type SortColumn,
 } from "../model";
 import type { Group, Proc } from "../types";
 import { cpuLevel, type Level, memoryLevel } from "../levels";
@@ -16,7 +17,7 @@ import { Icon } from "./Icon";
 import { WATERFALL_SAMPLES, Waterfall } from "./Waterfall";
 
 /** Every icon in the table is this tall, whatever the row. */
-const ICON_HEIGHT = 18;
+export const ICON_HEIGHT = 18;
 
 export type Selection = { kind: "group"; id: string } | { kind: "process"; pid: number } | null;
 
@@ -63,7 +64,7 @@ interface Props {
   sort: Sort;
   selection: Selection;
   now: number;
-  onSort: (column: ColumnId | "name") => void;
+  onSort: (column: SortColumn) => void;
   onSelect: (selection: Selection) => void;
   onToggle: (groupId: string) => void;
   onShowAll: (section: SectionId) => void;
@@ -79,13 +80,7 @@ export function Table(props: Props) {
       }) as CSSProperties,
     [columns],
   );
-  const body = useRef<HTMLDivElement>(null);
-  const selectedKey = selection ? (selection.kind === "group" ? `g:${selection.id}` : `p:${selection.pid}`) : null;
-
-  useEffect(() => {
-    if (!selectedKey) return;
-    body.current?.querySelector(`[data-key="${CSS.escape(selectedKey)}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [selectedKey]);
+  const body = useScrollToSelection(selection);
 
   return (
     <div className="table" style={template}>
@@ -105,6 +100,17 @@ export function Table(props: Props) {
   );
 }
 
+/** Keeps the selected row in view as the arrow keys move it. */
+export function useScrollToSelection(selection: Selection) {
+  const body = useRef<HTMLDivElement>(null);
+  const selectedKey = selection ? (selection.kind === "group" ? `g:${selection.id}` : `p:${selection.pid}`) : null;
+  useEffect(() => {
+    if (!selectedKey) return;
+    body.current?.querySelector(`[data-key="${CSS.escape(selectedKey)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedKey]);
+  return body;
+}
+
 function rowKey(row: Row): string {
   switch (row.kind) {
     case "section":
@@ -122,7 +128,7 @@ function rowKey(row: Row): string {
   }
 }
 
-function HeaderCell({
+export function HeaderCell({
   label,
   column,
   sort,
@@ -130,10 +136,10 @@ function HeaderCell({
   align,
 }: {
   label: string;
-  column: ColumnId | "name";
+  column: SortColumn;
   sort: Sort;
-  onSort: (column: ColumnId | "name") => void;
-  align: "left" | "right";
+  onSort: (column: SortColumn) => void;
+  align: "left" | "right" | "owner";
 }) {
   const active = sort.column === column;
   if (column === "pid") return <span className="head-cell right">{label}</span>;
@@ -320,7 +326,7 @@ function ProcRow({
 }
 
 /** Colour for a CPU or Memory figure; owners show green too, processes only when they need attention. */
-function toneClass(column: ColumnId, cpu: number, memory: number, physical: number, showOk: boolean): string {
+export function toneClass(column: ColumnId, cpu: number, memory: number, physical: number, showOk: boolean): string {
   let level: Level;
   if (column === "cpu") level = cpuLevel(cpu);
   else if (column === "memory") level = memoryLevel(memory, physical);

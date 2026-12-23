@@ -121,4 +121,7 @@ public struct Process: Codable, Sendable {
     public var command: String
     public var startedAt: Double
     public var killable: Bool
+    /// Nil while the process has stayed idle or small.
+    public var cpuHistory: [Double]?
+    public var memoryHistory: [UInt64]?
 }

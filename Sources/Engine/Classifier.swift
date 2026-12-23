@@ -33,7 +33,7 @@ enum Classifier {
         "postgres": "postgres", "psql": "postgres", "redis-server": "redis", "redis-cli": "redis",
         "sqlite3": "sqlite", "ollama": "ollama", "tailscale": "tailscale", "tailscaled": "tailscale",
         "caddy": "caddy", "zsh": "shell", "-zsh": "shell", "bash": "shell", "-bash": "shell", "sh": "shell",
-        "fish": "shell", "nu": "shell", "nvim": "neovim", "vim": "vim", "emacs": "emacs", "nano": "nano",
+        "fish": "shell", "nu": "shell", "bfs": "shell", "ugrep": "shell", "nvim": "neovim", "vim": "vim", "emacs": "emacs", "nano": "nano",
         "hx": "helix", "htop": "htop", "btop": "btop", "top": "shell-top", "rustc": "rust", "cargo": "rust",
         "rust-analyzer": "rust", "go": "go", "gopls": "go", "swift": "swift", "swift-frontend": "swift",
         "sourcekit-lsp": "swift", "swift-build": "swift", "xcodebuild": "xcode", "clang": "clang",
@@ -57,7 +57,8 @@ enum Classifier {
         let name = baseName(process)
         let script = scriptName(process, executable: name)
         let tool = agentTool(executable: name, script: script, args: process.args)
-        let appBundle = process.path.flatMap(outermostAppBundle)
+        let isEmbedded = process.path.map { ($0 as NSString).lastPathComponent != name } ?? false
+        let appBundle = isEmbedded ? nil : process.path.flatMap(outermostAppBundle)
         let rex = tool.flatMap { agentTools[$0] } ?? script.flatMap { rexIcons[$0] } ?? rexIcons[name]
             ?? rexIcons[normalizedInterpreter(name)]
         let icon: String
@@ -75,8 +76,16 @@ enum Classifier {
     }
 
     static func baseName(_ process: RawProcess) -> String {
-        if let path = process.path { return (path as NSString).lastPathComponent }
-        return process.name
+        guard let path = process.path else { return process.name }
+        let executable = (path as NSString).lastPathComponent
+        return embeddedTool(process, in: executable) ?? executable
+    }
+
+    /// An agent CLI runs its bundled search tools as itself under another argv[0] (claude as "bfs" or "ugrep"); that is a command, not a second agent.
+    private static func embeddedTool(_ process: RawProcess, in executable: String) -> String? {
+        guard agentTools[executable] != nil, let first = process.args.first else { return nil }
+        let invokedAs = (first as NSString).lastPathComponent
+        return invokedAs.isEmpty || invokedAs == executable ? nil : invokedAs
     }
 
     static func normalizedInterpreter(_ name: String) -> String {
@@ -100,14 +109,19 @@ enum Classifier {
             if interpreter == "python", arg == "-m", index + 1 < args.count { return args[index + 1].components(separatedBy: ".").first }
             if (interpreter == "uv" || interpreter == "uvx"), arg == "run" || arg == "tool" { index += 1; continue }
             if arg == "-c" || arg == "-e" || arg == "--eval" { return nil }
+            if interpreter == "python", arg == "-X" || arg == "-W" { index += 2; continue }
             if arg.hasPrefix("-") { index += 1; continue }
             return packageName(fromScript: arg)
         }
         return nil
     }
 
+    /// File names that say nothing without their folder.
+    private static let genericScripts: Set<String> = ["run", "main", "__main__", "index", "cli", "server", "app", "start"]
+
     static func packageName(fromScript path: String) -> String {
-        let parts = path.split(separator: "/").map(String.init)
+        // Resolves "node_modules/.bin/../jscpd/bin/jscpd" to the package it really runs.
+        let parts = (path as NSString).standardizingPath.split(separator: "/").map(String.init)
         if let binIndex = parts.lastIndex(of: ".bin"), binIndex + 1 < parts.count { return parts[binIndex + 1] }
         if let moduleIndex = parts.lastIndex(of: "node_modules"), moduleIndex + 1 < parts.count {
             let first = parts[moduleIndex + 1]
@@ -115,7 +129,8 @@ enum Classifier {
             return first
         }
         if let file = parts.last {
-            return (file as NSString).deletingPathExtension
+            let name = (file as NSString).deletingPathExtension
+            return genericScripts.contains(name) && parts.count > 1 ? "\(parts[parts.count - 2])/\(name)" : name
         }
         return path
     }

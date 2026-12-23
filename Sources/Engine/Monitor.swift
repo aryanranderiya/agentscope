@@ -12,11 +12,16 @@ public final class Monitor {
     private var pressureHistory = Ring<PressurePoint>(capacity: Monitor.historyLength)
     private var groupCPU: [String: Ring<Double>] = [:]
     private var groupMemory: [String: Ring<UInt64>] = [:]
+    private var processCPU: [ProcessKey: Ring<Double>] = [:]
+    private var processMemory: [ProcessKey: Ring<UInt64>] = [:]
     private var userNames: [UInt32: String] = [:]
     private let myUid = getuid()
     private let myPid = getpid()
 
     public static let historyLength = 240
+    /// Below these a process's history draws as blank, so it is not sent: most of the ~1,000 processes are idle.
+    private static let notableCPU = 2.0
+    private static let notableMemory: UInt64 = 64 << 20
 
     public init(source: SampleSource) {
         self.source = source
@@ -34,18 +39,24 @@ public final class Monitor {
         processes.reserveCapacity(sample.processes.count)
         for raw in sample.processes {
             let old = before[raw.pid].flatMap { $0.startedAtSec == raw.startedAtSec ? $0 : nil }
+            // A process missing from the previous sample started since, so everything it has used is from this interval.
             let rate = { (now: UInt64, then: UInt64?) -> Double in
-                guard let then, interval > 0, now >= then else { return 0 }
+                let then = then ?? 0
+                guard interval > 0, now >= then else { return 0 }
                 return Double(now - then) / interval
             }
             let classification = classifications[raw.pid]!
+            let cpuPct = rate(raw.cpuTimeNs, old?.cpuTimeNs) / 1e9 * 100
+            let key = ProcessKey(raw)
+            processCPU[key, default: Ring(capacity: Self.historyLength)].append(cpuPct.rounded())
+            processMemory[key, default: Ring(capacity: Self.historyLength)].append(raw.footprintBytes)
             processes.append(Process(
                 pid: raw.pid, ppid: raw.ppid, name: classification.label, label: classification.label,
                 role: classification.role, icon: classification.icon,
                 groupId: attribution.groupId[raw.pid] ?? "system",
                 isCommand: attribution.isCommand.contains(raw.pid),
                 user: userName(raw.uid),
-                cpuPct: rate(raw.cpuTimeNs, old?.cpuTimeNs) / 1e9 * 100,
+                cpuPct: cpuPct,
                 memoryBytes: raw.footprintBytes,
                 powerWatts: rate(raw.energyNj, old?.energyNj) / 1e9,
                 diskReadPerSec: rate(raw.diskReadBytes, old?.diskReadBytes),
@@ -55,9 +66,14 @@ public final class Monitor {
                 cwd: raw.cwd,
                 command: raw.args.joined(separator: " "),
                 startedAt: raw.startedAtSec,
-                killable: raw.uid == myUid && raw.pid != myPid && raw.pid > 1
+                killable: raw.uid == myUid && raw.pid != myPid && raw.pid > 1,
+                cpuHistory: processCPU[key]!.values.contains { $0 >= Self.notableCPU } ? processCPU[key]!.values : nil,
+                memoryHistory: raw.footprintBytes >= Self.notableMemory ? processMemory[key]!.values : nil
             ))
         }
+        let live = Set(sample.processes.map(ProcessKey.init))
+        processCPU = processCPU.filter { live.contains($0.key) }
+        processMemory = processMemory.filter { live.contains($0.key) }
 
         let groups = summarize(attribution.groups, processes: processes)
         let system = systemFigures(sample, interval: interval, processes: processes)
@@ -160,6 +176,17 @@ public final class Monitor {
         let name = getpwuid(uid).map { String(cString: $0.pointee.pw_name) } ?? String(uid)
         userNames[uid] = name
         return name
+    }
+}
+
+/// A pid is reused; with its start time it names one process.
+private struct ProcessKey: Hashable {
+    let pid: Int32
+    let startedAt: Double
+
+    init(_ process: RawProcess) {
+        pid = process.pid
+        startedAt = process.startedAtSec
     }
 }
 

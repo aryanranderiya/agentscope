@@ -1,10 +1,10 @@
-import { bytesShort, integer, pct, rate, watts } from "./format";
+import { bytesShort, integer, pct, rate, shortPath, watts } from "./format";
 import type { Group, Metric, Proc } from "./types";
 
-export type ColumnId = "cpu" | "memory" | "power" | "wakeups" | "threads" | "written" | "read" | "pid";
+export type ColumnId = "cpu" | "memory" | "power" | "wakeups" | "threads" | "written" | "read" | "age" | "pid";
 
 /** The figures both group rows and process rows carry, so one column definition serves both. */
-interface Figures {
+export interface Figures {
   cpuPct: number;
   memoryBytes: number;
   powerWatts: number;
@@ -29,6 +29,7 @@ export const COLUMNS: Record<ColumnId, Column> = {
   threads: { label: "Threads", width: 64, value: (r) => r.threads, format: integer },
   written: { label: "Written/s", width: 84, value: (r) => r.diskWritePerSec, format: rate },
   read: { label: "Read/s", width: 84, value: (r) => r.diskReadPerSec, format: rate },
+  age: { label: "Running", width: 72, value: () => 0, format: () => "" },
   pid: { label: "PID", width: 60, value: () => 0, format: () => "" },
 };
 
@@ -40,8 +41,10 @@ export const TAB_COLUMNS: Record<Metric, ColumnId[]> = {
   disk: ["written", "read", "cpu", "pid"],
 };
 
+export type SortColumn = ColumnId | "name" | "owner";
+
 export interface Sort {
-  column: ColumnId | "name";
+  column: SortColumn;
   descending: boolean;
 }
 
@@ -49,16 +52,25 @@ export function defaultSort(metric: Metric): Sort {
   return { column: TAB_COLUMNS[metric][0], descending: true };
 }
 
-function compare(sort: Sort, nameA: string, nameB: string, a: Figures | null, b: Figures | null, pidA = 0, pidB = 0) {
-  let order: number;
-  if (sort.column === "name") order = nameA.localeCompare(nameB);
-  else if (sort.column === "pid") order = pidA - pidB;
-  else order = COLUMNS[sort.column].value(a as Figures) - COLUMNS[sort.column].value(b as Figures);
-  return sort.descending ? -order : order;
+function byFigure(column: SortColumn, a: Figures, b: Figures): number {
+  return column === "name" || column === "owner" ? 0 : COLUMNS[column].value(a) - COLUMNS[column].value(b);
 }
 
-export const compareGroups = (sort: Sort) => (a: Group, b: Group) => compare(sort, a.title, b.title, a, b);
-export const compareProcs = (sort: Sort) => (a: Proc, b: Proc) => compare(sort, a.name, b.name, a, b, a.pid, b.pid);
+export const compareGroups = (sort: Sort) => (a: Group, b: Group) => {
+  const order = sort.column === "name" ? a.title.localeCompare(b.title) : byFigure(sort.column, a, b);
+  return sort.descending ? -order : order;
+};
+
+export const procTitle = (proc: Proc) => proc.role ?? proc.name;
+
+export const compareProcs = (sort: Sort) => (a: Proc, b: Proc) => {
+  let order: number;
+  if (sort.column === "name") order = procTitle(a).localeCompare(procTitle(b));
+  else if (sort.column === "pid") order = a.pid - b.pid;
+  else if (sort.column === "age") order = b.startedAt - a.startedAt;
+  else order = byFigure(sort.column, a, b);
+  return sort.descending ? -order : order;
+};
 
 export type SectionId = "agents" | "apps" | "background";
 
@@ -73,7 +85,7 @@ export interface Section {
 /** How many app and background rows show before "Show all"; agents always show in full. */
 const COLLAPSED_LIMIT = 8;
 
-function sum(groups: Group[]): Figures {
+export function sum(rows: Figures[]): Figures {
   const total: Figures = {
     cpuPct: 0,
     memoryBytes: 0,
@@ -83,7 +95,7 @@ function sum(groups: Group[]): Figures {
     diskWritePerSec: 0,
     diskReadPerSec: 0,
   };
-  for (const g of groups) {
+  for (const g of rows) {
     total.cpuPct += g.cpuPct;
     total.memoryBytes += g.memoryBytes;
     total.powerWatts += g.powerWatts;
@@ -106,10 +118,85 @@ export function buildSections(groups: Group[], sort: Sort, filter: string, showA
     return { id, title, groups: all.slice(0, limit), hidden: all.length - Math.min(limit, all.length), totals: sum(all) };
   };
   return [
-    pick("agents", "Agents", (g) => g.kind === "agent" || g.kind === "orphaned"),
-    pick("apps", "Apps", (g) => g.kind === "app"),
-    pick("background", "Background", (g) => g.kind === "system" || g.kind === "other" || g.kind === "terminal"),
+    pick("agents", "Agents", isAgentOwned),
+    pick("apps", "Apps", SCOPE_TESTS.apps),
+    pick("background", "Background", SCOPE_TESTS.system),
   ].filter((s) => s.groups.length > 0);
+}
+
+export type Scope = "all" | "agents" | "apps" | "system";
+
+const isAgentOwned = (g: Group) => g.kind === "agent" || g.kind === "orphaned";
+
+const SCOPE_TESTS: Record<Scope, (g: Group) => boolean> = {
+  all: () => true,
+  agents: isAgentOwned,
+  apps: (g) => g.kind === "app",
+  system: (g) => !isAgentOwned(g) && g.kind !== "app",
+};
+
+/** The process list's columns: how long a process has run matters more here than its thread count. */
+export const PROCESS_COLUMNS: Record<Metric, ColumnId[]> = {
+  cpu: ["cpu", "memory", "age", "pid"],
+  memory: ["memory", "cpu", "age", "pid"],
+  energy: ["power", "cpu", "age", "pid"],
+  disk: ["written", "read", "cpu", "pid"],
+};
+
+export interface OwnedProc {
+  proc: Proc;
+  owner: Group;
+}
+
+export interface ProcessFilter {
+  scope: Scope;
+  /** Only this group's processes, when set. */
+  ownerId: string | null;
+  text: string;
+}
+
+/** Every matching process in one list, heaviest first, each with the group responsible for it. */
+export function flatProcesses(procs: Proc[], groups: Group[], filter: ProcessFilter, sort: Sort): OwnedProc[] {
+  const owners = new Map(groups.map((g) => [g.id, g]));
+  const query = filter.text.trim().toLowerCase();
+  const order = sort.column === "owner" ? null : compareProcs(sort);
+  return procs
+    .flatMap((proc) => {
+      const owner = owners.get(proc.groupId);
+      return owner ? [{ proc, owner }] : [];
+    })
+    .filter(({ proc, owner }) => {
+      if (filter.ownerId ? owner.id !== filter.ownerId : !SCOPE_TESTS[filter.scope](owner)) return false;
+      if (!query) return true;
+      return [proc.name, proc.role, proc.command, proc.cwd, String(proc.pid), owner.title, owner.subtitle].some((text) =>
+        text?.toLowerCase().includes(query),
+      );
+    })
+    .sort((a, b) => {
+      if (order) return order(a.proc, b.proc);
+      const byOwner = a.owner.title.localeCompare(b.owner.title) || a.owner.id.localeCompare(b.owner.id);
+      return (sort.descending ? -byOwner : byOwner) || b.proc.cpuPct - a.proc.cpuPct;
+    });
+}
+
+/** What started a process, outermost first, ending with the process itself. */
+export function ancestry(proc: Proc, byPid: Map<number, Proc>): Proc[] {
+  const chain = [proc];
+  const seen = new Set([proc.pid]);
+  let parent = byPid.get(proc.ppid);
+  while (parent && parent.pid > 1 && !seen.has(parent.pid)) {
+    chain.unshift(parent);
+    seen.add(parent.pid);
+    parent = byPid.get(parent.ppid);
+  }
+  return chain;
+}
+
+/** The last two folders of where a process runs, or nothing when that says little (an app, the system, the home folder). */
+export function place({ proc, owner }: OwnedProc): string | null {
+  const path = proc.cwd && shortPath(proc.cwd);
+  if (!path?.startsWith("~/") || path.startsWith("~/Library/") || owner.kind === "app") return null;
+  return path.split("/").slice(-2).join("/");
 }
 
 export interface TreeRow {
