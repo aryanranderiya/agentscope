@@ -17,6 +17,8 @@ public enum Scope: String, CaseIterable {
 public enum Selection: Hashable {
     case owner(String)
     case process(Int32)
+    case category(Purpose)
+    case part(Purpose, String)
 }
 
 public enum Section: String, CaseIterable {
@@ -55,12 +57,17 @@ public enum Row {
     case process(Proc, owner: Group, open: Bool)
     case detail(Proc, chain: [Proc])
     case more(Section, hidden: Int)
+    case category(Purpose, Totals, count: Int, share: Double, open: Bool)
+    case part(Purpose, Part, share: Double, open: Bool)
+    case ledger(title: String, note: String, bytes: UInt64)
     case empty
 
     public var selection: Selection? {
         switch self {
         case let .owner(group, _, _): .owner(group.id)
         case let .member(proc, _, _), let .process(proc, _, _): .process(proc.pid)
+        case let .category(category, _, _, _, _): .category(category)
+        case let .part(category, part, _, _): .part(category, part.name)
         default: nil
         }
     }
@@ -87,6 +94,9 @@ public struct ProcessList {
             totals = (owned.count, Totals(owned.lazy.map { $0.0 as any Figures }))
         case .owners:
             rows = Self.ownerRows(snapshot, state)
+            totals = nil
+        case .breakdown:
+            rows = Self.breakdownRows(snapshot, state)
             totals = nil
         }
     }
@@ -142,6 +152,35 @@ public struct ProcessList {
         var chain = [proc], seen: Set = [proc.pid]
         while let parent = byPid[chain[0].ppid], parent.pid > 1, seen.insert(parent.pid).inserted { chain.insert(parent, at: 0) }
         return chain
+    }
+
+    // MARK: Where it goes
+
+    /// Every category with its share, then how the total fits in the Mac: macOS compresses what is idle and moves the rest to disk.
+    private static func breakdownRows(_ snapshot: Snapshot, _ state: ListState) -> [Row] {
+        let breakdown = Breakdown(snapshot, state)
+        let all = Totals(snapshot.processes.lazy.map { $0 as any Figures })
+        let column = state.sort.column
+        let share = { (totals: Totals) in column.value(totals) / max(column.value(all), .leastNonzeroMagnitude) }
+        var rows = breakdown.categories.flatMap { category, totals, parts -> [Row] in
+            let open = state.open.contains(.category(category))
+            let row = Row.category(category, totals, count: parts.reduce(0) { $0 + $1.count }, share: share(totals), open: open)
+            guard open else { return [row] }
+            return [row] + parts.flatMap { part -> [Row] in
+                let open = state.open.contains(.part(category, part.name))
+                let line = Row.part(category, part, share: share(part.totals), open: open)
+                return open ? [line] + tree(part.processes, state.sort, quiet: false) : [line]
+            }
+        }
+        guard state.metric == .memory else { return rows }
+        let memory = snapshot.system.memory
+        rows += [
+            .ledger(title: "Everything above", note: "what \(Format.integer(snapshot.processes.count)) processes asked for", bytes: all.memoryBytes),
+            .ledger(title: "Kept in memory as it is", note: "in active use", bytes: min(memory.appBytes, all.memoryBytes)),
+            .ledger(title: "Squeezed or moved to disk", note: "idle, but costs CPU each time it is needed again", bytes: all.memoryBytes - min(memory.appBytes, all.memoryBytes)),
+            .ledger(title: "This Mac has", note: "\(Format.bytes(memory.swapUsedBytes)) of swap is on disk", bytes: memory.physicalBytes),
+        ]
+        return rows
     }
 
     // MARK: By owner

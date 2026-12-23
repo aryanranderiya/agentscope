@@ -53,6 +53,7 @@ private extension ListView {
         switch self {
         case .processes: "list.bullet"
         case .owners: "list.bullet.indent"
+        case .breakdown: "chart.pie"
         }
     }
 
@@ -60,6 +61,7 @@ private extension ListView {
         switch self {
         case .processes: "Every process in one list"
         case .owners: "Grouped by agent and app"
+        case .breakdown: "Where the memory and CPU go, adding up to everything"
         }
     }
 }

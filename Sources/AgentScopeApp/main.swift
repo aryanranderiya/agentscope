@@ -6,8 +6,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let main = MainView()
     private var window: NSWindow!
     private var feed: Feed!
+    private let redraws = Redraws(arguments: CommandLine.arguments)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let redraws { return redraws.run() }
         NSApp.mainMenu = Self.menu()
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable],

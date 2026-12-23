@@ -126,17 +126,17 @@ public struct Sort: Equatable {
 }
 
 public enum ListView: String, CaseIterable {
-    case processes = "Processes", owners = "By Owner"
+    case processes = "Processes", owners = "By Owner", breakdown = "Where It Goes"
 
     /// Primary figure first, as Activity Monitor orders them. How long a process has run says more than its thread count.
     public func columns(for metric: Metric) -> [Column] {
         switch (metric, self) {
         case (.cpu, .processes): [.cpu, .memory, .age, .pid]
-        case (.cpu, .owners): [.cpu, .memory, .threads, .pid]
+        case (.cpu, .owners), (.cpu, .breakdown): [.cpu, .memory, .threads, .pid]
         case (.memory, .processes): [.memory, .cpu, .age, .pid]
-        case (.memory, .owners): [.memory, .cpu, .threads, .pid]
+        case (.memory, .owners), (.memory, .breakdown): [.memory, .cpu, .threads, .pid]
         case (.energy, .processes): [.power, .cpu, .age, .pid]
-        case (.energy, .owners): [.power, .cpu, .wakeups, .pid]
+        case (.energy, .owners), (.energy, .breakdown): [.power, .cpu, .wakeups, .pid]
         case (.disk, _): [.written, .read, .cpu, .pid]
         }
     }

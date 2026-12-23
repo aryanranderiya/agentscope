@@ -19,7 +19,7 @@ struct TableLayout {
         stripX = x - Self.strip
         let flexible = max(0, stripX - Self.left)
         switch view {
-        case .owners: spans[.name] = Self.left...(Self.left + flexible)
+        case .owners, .breakdown: spans[.name] = Self.left...(Self.left + flexible)
         case .processes:
             let half = max(0, (flexible - Column.agent.width) / 2)
             spans[.name] = Self.left...(Self.left + half)
@@ -46,7 +46,9 @@ extension TableView {
         case let .owner(group, _, _): return group.isAgent ? 44 : 30
         case .facts: return 42
         case .subhead, .member: return 24
-        case .process: return 30
+        case .process, .ledger: return 30
+        case .category: return 34
+        case .part: return 24
         case let .detail(proc, chain): return detail(proc, chain).reduce(14) { $0 + $1.height + 20 }
         case .more, .empty: return 28
         }
@@ -67,11 +69,12 @@ extension TableView {
         for (column, span) in layout.spans {
             let x = span.lowerBound + (column == .name ? 18 : 8)
             if column != .name { divider(span.lowerBound) }
-            let width = painter.text(column.label, x: x, midY: midY, width: span.upperBound - x - 14, .bodyBold)
+            let title = column == .name && content.view == .breakdown ? "Used By" : column.label
+            let width = painter.text(title, x: x, midY: midY, width: span.upperBound - x - 14, .bodyBold)
             if content.sort.column == column { arrow(x: x + width + 8, midY: midY) }
         }
         divider(layout.stripX)
-        painter.text("\(content.metric == .memory ? "Memory" : "CPU"), last 5 min", x: layout.stripX + 8, midY: midY, .bodyMedium, .text2)
+        painter.text(content.view == .breakdown ? "Share" : "\(content.metric == .memory ? "Memory" : "CPU"), last 5 min", x: layout.stripX + 8, midY: midY, .bodyMedium, .text2)
         for (column, span) in layout.figures {
             divider(span.lowerBound)
             let sorted = content.sort.column == column
@@ -117,7 +120,7 @@ extension TableView {
         case let .member(proc, depth, quiet):
             if !isSelected { painter.fill(frame, .detail) }
             background(frame, index, isSelected, striped: false)
-            let x = 54 + CGFloat(depth) * 16
+            let x = (content.view == .breakdown ? 76 : 54) + CGFloat(depth) * 16
             painter.icon(proc.icon, x: x, midY: frame.midY, height: Self.iconHeight)
             label(proc.name, proc.role, x: x + 31, end: layout.stripX - 8, midY: frame.midY, ink: isSelected ? .onAccent : quiet ? .text2 : .text, isSelected)
             figures(proc, proc, frame.midY, layout, isSelected, showsOk: false)
@@ -134,6 +137,30 @@ extension TableView {
                 y += part.height + 20
             }
         case let .more(_, hidden): painter.text("Show \(hidden) more", x: 56, midY: frame.midY, .body, hover?.row == index ? .text : .text2)
+        case let .category(category, totals, count, share, open):
+            background(frame, index, isSelected, striped: true)
+            chevron(open, x: 15, midY: frame.midY, isSelected)
+            let isWaste = category == .leftovers
+            label(
+                category.rawValue, "\(count)", x: 28, end: layout.stripX - 8, midY: frame.midY, ink: isSelected ? .onAccent : isWaste ? .orange : .text,
+                isSelected, face: .title
+            )
+            bar(share, frame.midY, layout, isWaste ? .orange : isSelected ? .onAccent2 : .accent, height: 14)
+            figures(totals, nil, frame.midY, layout, isSelected, showsOk: true)
+        case let .part(_, part, share, open):
+            if !isSelected { painter.fill(frame, .detail) }
+            background(frame, index, isSelected, striped: false)
+            chevron(open, x: 34, midY: frame.midY, isSelected)
+            painter.icon(part.icon, x: 44, midY: frame.midY, height: Self.iconHeight)
+            label(part.name, part.count > 1 ? "\(part.count) processes" : nil, x: 75, end: layout.stripX - 8, midY: frame.midY, ink: isSelected ? .onAccent : .text, isSelected)
+            bar(share, frame.midY, layout, isSelected ? .onAccent2 : .text3, height: 8)
+            figures(part.totals, nil, frame.midY, layout, isSelected, showsOk: false)
+        case let .ledger(title, note, bytes):
+            painter.fill(CGRect(x: 0, y: frame.minY, width: frame.width, height: 1), .rule)
+            label(title, note, x: 28, end: layout.stripX - 8, midY: frame.midY, ink: .text, false)
+            if let span = layout.figures.first(where: { $0.column == .memory })?.span {
+                painter.text(Format.bytes(bytes), x: span.lowerBound, midY: frame.midY, width: span.upperBound - span.lowerBound - 8, .bodyBold, .text, .right)
+            }
         case .empty: painter.text("No matching processes", x: 56, midY: frame.midY, .body, .text2)
         }
     }
@@ -209,11 +236,12 @@ extension TableView {
 
     /// A name with a quieter note after it. The name gives way first when the note must stay readable, else the note does.
     private func label(
-        _ name: String, _ note: String?, x: CGFloat, end: CGFloat, midY: CGFloat, ink: Ink, _ isSelected: Bool, noteInk: Ink = .text2, keepsNote: Bool = false
+        _ name: String, _ note: String?, x: CGFloat, end: CGFloat, midY: CGFloat, ink: Ink, _ isSelected: Bool, noteInk: Ink = .text2,
+        keepsNote: Bool = false, face: Face = .body
     ) {
         let available = end - x
         let share = note == nil ? 1 : keepsNote ? 0.72 : 0.7
-        let used = painter.text(name, x: x, midY: midY, width: available * share, .body, ink)
+        let used = painter.text(name, x: x, midY: midY, width: available * share, face, ink)
         guard let note, used > 0 else { return }
         painter.text(note, x: x + used + 8, midY: midY + 0.5, width: available - used - 8, .small, isSelected ? .onAccent2 : noteInk)
     }
@@ -261,6 +289,13 @@ extension TableView {
             }
             start = end
         }
+    }
+
+    /// How much of the whole Mac's use this row is.
+    private func bar(_ share: Double, _ midY: CGFloat, _ layout: TableLayout, _ ink: Ink, height: CGFloat) {
+        let track = CGRect(x: layout.stripX + 8, y: midY - height / 2, width: CGFloat(Self.samples), height: height)
+        painter.fill(track, .hover)
+        painter.fill(CGRect(x: track.minX, y: track.minY, width: track.width * CGFloat(min(1, max(0, share))), height: height), ink)
     }
 
     /// Within green, quiet and busy-but-fine still read differently: the strength runs from 4 to 10 tenths.

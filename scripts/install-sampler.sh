@@ -5,6 +5,7 @@ set -eu
 BIN="$1"; CLIENT_UID="$2"
 LABEL=io.agentscope.sampler
 DEST=/Library/PrivilegedHelperTools/$LABEL
+# Interactive: macOS starves Background jobs exactly when the Mac is overloaded, which is when this is needed.
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 launchctl bootout system/$LABEL 2>/dev/null || true
 install -o root -g wheel -m 755 "$BIN" "$DEST"
@@ -16,7 +17,7 @@ cat > "$PLIST" <<PL
   <key>ProgramArguments</key><array><string>$DEST</string><string>--uid</string><string>$CLIENT_UID</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardErrorPath</key><string>/var/log/$LABEL.log</string>
 </dict></plist>
 PL

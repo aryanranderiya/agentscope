@@ -60,7 +60,7 @@ public struct DiskFigures: Codable, Sendable {
 }
 
 public enum GroupKind: String, Codable, Sendable {
-    case agent, orphaned, app, terminal, system, other
+    case agent, orphaned, app, simulator, terminal, system, other
 }
 
 /// A set of processes that one owner is responsible for: an agent, an app, your terminals, or the system.

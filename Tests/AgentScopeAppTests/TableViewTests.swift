@@ -105,6 +105,14 @@ final class TableViewTests: XCTestCase {
         XCTAssertFalse(titles(container).contains { $0.contains("PID") }, "a container's pid is made up")
     }
 
+    func testALineForSeveralProcessesCanQuitThemAll() {
+        var system = proc(6)
+        system.killable = false
+        let titles = { (procs: [Proc]) in Actions.menu(forAll: procs, owners: []) { _ in }?.items.map(\.title) }
+        XCTAssertEqual(titles([proc(1), proc(2), system]), ["Quit 2 Processes", "Force Quit 2 Processes"])
+        XCTAssertNil(titles([system]))
+    }
+
     // MARK: Helpers
 
     private func show(_ procs: [Proc]) {

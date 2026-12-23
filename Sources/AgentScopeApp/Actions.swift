@@ -45,13 +45,53 @@ enum Actions {
         if !stoppable.isEmpty {
             let title = owner.kind == .agent ? "Stop \(stoppable.count) Command\(stoppable.count == 1 ? "" : "s")" : "Quit All"
             menu.addItem(Item(title) { signal(stoppable, SIGTERM) })
-            menu.addItem(.separator())
         }
+        let containers = owner.kind == .orphaned ? processes.filter { $0.containerId != nil } : []
+        if !containers.isEmpty {
+            menu.addItem(Item("Stop \(containers.count) Container\(containers.count == 1 ? "" : "s")") {
+                for container in containers { stopContainer(container.containerId!, name: container.name) }
+            })
+        }
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
         addChat(owner, to: menu)
         menu.addItem(Item("Show Its Processes") { showOwner(owner.id) })
         if let folder = owner.folder { menu.addItem(Item("Show Folder in Finder") { reveal(folder) }) }
         if let branch = owner.agent?.branch { menu.addItem(Item("Copy Branch") { copy(branch) }) }
         return menu
+    }
+
+    /// For a line that stands for several processes: a chat's leftovers, every copy of one MCP server.
+    static func menu(forAll processes: [Proc], owners: [Group], showOwner: @escaping (String) -> Void) -> NSMenu? {
+        let menu = NSMenu()
+        let quittable = processes.filter(\.killable), containers = processes.filter { $0.containerId != nil }
+        if !quittable.isEmpty {
+            let what = quittable.count == 1 ? quittable[0].displayName : "\(quittable.count) Processes"
+            menu.addItem(Item("Quit \(what)") { if confirm("Quit \(what)?", quittable) { signal(quittable, SIGTERM) } })
+            menu.addItem(Item("Force Quit \(what)") { if confirm("Force quit \(what)?", quittable) { signal(quittable, SIGKILL) } })
+        }
+        if !containers.isEmpty {
+            menu.addItem(Item("Stop \(containers.count) Container\(containers.count == 1 ? "" : "s")") {
+                if confirm("Stop these containers?", containers) { containers.forEach { stopContainer($0.containerId!, name: $0.name) } }
+            })
+        }
+        let ids = Set(processes.map(\.groupId))
+        if ids.count == 1, let owner = owners.first(where: { $0.id == ids.first }) {
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            addChat(owner, to: menu)
+            menu.addItem(Item("Show Everything From This Owner") { showOwner(owner.id) })
+        }
+        return menu.numberOfItems > 0 ? menu : nil
+    }
+
+    private static func confirm(_ title: String, _ processes: [Proc]) -> Bool {
+        guard processes.count > 1 else { return true }
+        let names = Dictionary(grouping: processes, by: \.displayName).sorted { $0.value.count > $1.value.count }.map { "\($0.value.count) × \($0.key)" }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = names.prefix(8).joined(separator: "\n") + (names.count > 8 ? "\nand \(names.count - 8) more" : "")
+        alert.addButton(withTitle: String(title.dropLast().prefix { $0 != " " }))
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private static func addChat(_ owner: Group?, to menu: NSMenu) {

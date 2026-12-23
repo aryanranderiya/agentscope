@@ -45,13 +45,27 @@ guard chown(socketPath, allowedUid, gid_t(0)) == 0, chmod(socketPath, 0o600) == 
 guard listen(server, 8) == 0 else { fail("listen") }
 signal(SIGPIPE, SIG_IGN)
 
+/// Clients that queued up while the last sample was taken share it instead of each paying for another.
+let shareForNs: UInt64 = 500_000_000
+var latest: (payload: Data, readyAtNs: UInt64)?
+
+func payload() throws -> Data {
+    if let latest, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - latest.readyAtNs < shareForNs { return latest.payload }
+    let payload = try encoder.encode(Sampling.take())
+    latest = (payload, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))
+    return payload
+}
+
 while true {
     let client = accept(server, nil, nil)
     guard client >= 0 else { continue }
     var peerUid: uid_t = 0
     var peerGid: gid_t = 0
+    // A client that stops reading must not hold up the others.
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     if getpeereid(client, &peerUid, &peerGid) == 0, peerUid == allowedUid || peerUid == 0,
-       let payload = try? encoder.encode(Sampling.take()) {
+       let payload = try? payload() {
         payload.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {

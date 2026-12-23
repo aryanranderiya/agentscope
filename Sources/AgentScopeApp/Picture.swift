@@ -2,7 +2,7 @@ import AppKit
 import ProcessList
 import ScreenCaptureKit
 
-/// `AgentScope --picture out.png [owners] [memory|energy|disk] [agents|apps|system] [open] [narrow] [light] [scroll] [front]`: saves the window as a picture, then quits.
+/// `AgentScope --picture out.png [owners|breakdown] [memory|energy|disk] [agents|apps|system] [open] [narrow] [light] [scroll] [front]`: saves the window as a picture, then quits.
 ///
 /// Prints how long a frame takes to draw. With Screen Recording allowed the picture is the whole window; without it, the list and footer.
 struct Picture {
@@ -19,6 +19,7 @@ struct Picture {
         if options.contains("light") { NSApp.appearance = NSAppearance(named: .aqua) }
         main.change { state in
             if options.contains("owners") { state.view = .owners }
+            if options.contains("breakdown") { state.view = .breakdown }
             if let metric = Metric.allCases.first(where: { options.contains($0.rawValue.lowercased()) }) { state.metric = metric }
             if let scope = Scope.allCases.first(where: { options.contains($0.rawValue.lowercased()) }) { state.scope = scope }
             state.sort = .standard(for: state.metric, in: state.view)

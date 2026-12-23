@@ -65,6 +65,38 @@ final class ProcessListTests: XCTestCase {
         XCTAssertEqual(list.rows.count, 1 + 12)
     }
 
+    func testCategoriesAddUpToEveryProcess() {
+        var state = ListState()
+        state.view = .breakdown
+        state.metric = .memory
+        state.sort = Sort(column: .memory, descending: true)
+        var launcher = proc(20, parent: 2, owner: "agent"), server = proc(21, parent: 20, owner: "agent")
+        launcher.command = "npm exec chrome-devtools-mcp@latest --autoConnect"
+        server.command = "node server.js"
+        var all = [proc(1, owner: "app"), proc(2, owner: "agent"), launcher, server, proc(3, owner: "gone")]
+        for index in all.indices { all[index].memoryBytes = UInt64(index + 1) * 1000 }
+        var chat = group("agent", .agent, agent: "Claude Code", chat: "Fix login")
+        chat.agent = AgentInfo(tool: "claude", toolName: "Claude Code", pid: 2, startedAt: 0)
+        let owners = [group("app", .app), chat, group("gone", .orphaned)]
+        let rows = ProcessList(snapshot(all, groups: owners), state).rows
+        var sizes: [Purpose: UInt64] = [:], total: UInt64?
+        for row in rows {
+            if case let .category(category, totals, _, _, _) = row { sizes[category] = totals.memoryBytes }
+            if case let .ledger(_, _, bytes) = row, total == nil { total = bytes }
+        }
+        XCTAssertEqual(sizes.values.reduce(0, +), 15000)
+        XCTAssertEqual(total, 15000)
+        XCTAssertEqual(sizes[.leftovers], 5000)
+        state.open = [.category(.helpers)]
+        let parts = ProcessList(snapshot(all, groups: owners), state).rows.compactMap { row -> String? in
+            if case let .part(_, part, _, _) = row { "\(part.name) \(part.count)" } else { nil }
+        }
+        XCTAssertEqual(parts, ["chrome-devtools-mcp 2"], "a launcher and the server it starts are one helper")
+        state.open.insert(.part(.helpers, "chrome-devtools-mcp"))
+        let shown = ProcessList(snapshot(all, groups: owners), state).rows.compactMap { row -> Int32? in if case let .member(proc, _, _) = row { proc.pid } else { nil } }
+        XCTAssertEqual(shown, [20, 21], "each process can be picked, and quit, on its own")
+    }
+
     func testFormats() {
         XCTAssertEqual(Format.bytes(UInt64(1_610_612_736)), "1.50 GB")
         XCTAssertEqual(Format.bytes(UInt64(1_084_227_584)), "1.01 GB")

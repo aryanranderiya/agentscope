@@ -226,9 +226,9 @@ final class TableView: SurfaceView {
         }
     }
 
-    /// Processes listed under an owner have nothing to open.
+    /// Processes listed under an owner or a part have nothing to open.
     private func isMember(_ target: Selection) -> Bool {
-        if case .process = target { content.view == .owners } else { false }
+        if case .process = target { content.view != .processes } else { false }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -260,6 +260,8 @@ final class TableView: SurfaceView {
             switch row {
             case let .owner(group, _, open): open && selection == .owner(group.id)
             case let .process(proc, _, open): open && selection == .process(proc.pid)
+            case let .category(category, _, _, _, open): open && selection == .category(category)
+            case let .part(category, part, _, open): open && selection == .part(category, part.name)
             default: false
             }
         }
@@ -301,6 +303,7 @@ final class TableView: SurfaceView {
         case let (.process(_, owner, _), .chat): return [owner.chatTitle, owner.agent?.branch ?? (owner.kind == .orphaned ? owner.subtitle : nil)].compactMap { $0 }.joined(separator: "\n")
         case let (.process(proc, _, _), _), let (.member(proc, _, _), _): return proc.command.isEmpty ? proc.name : proc.command
         case let (.owner(group, _, _), _): return [group.title, group.subtitle, group.activity].compactMap { $0 }.joined(separator: "\n")
+        case let (.part(_, part, _, _), _): return part.name
         default: return ""
         }
     }
@@ -342,6 +345,9 @@ final class TableView: SurfaceView {
         case let .more(section, hidden): return "Show \(hidden) more \(section.rawValue)"
         case let .facts(group): return group.folder
         case let .subhead(text): return text
+        case let .category(category, totals, _, _, _): return "\(category.rawValue), \(figures(totals))"
+        case let .part(_, part, _, _): return "\(part.name), \(part.count) processes, \(figures(part.totals))"
+        case let .ledger(title, note, bytes): return "\(title), \(Format.bytes(bytes)), \(note)"
         case .empty: return "No matching processes"
         }
     }

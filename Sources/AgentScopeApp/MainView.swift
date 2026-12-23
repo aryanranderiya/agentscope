@@ -86,7 +86,7 @@ final class MainView: NSView, TableViewDelegate, NSSearchFieldDelegate {
     private func updateToolbar(_ totals: (count: Int, figures: Totals)?) {
         toolbar.metric.selectedIndex = Metric.allCases.firstIndex(of: state.metric)!
         toolbar.list.selectedIndex = ListView.allCases.firstIndex(of: state.view)!
-        filterBar.isHidden = state.view == .owners
+        filterBar.isHidden = state.view != .processes
         filterBar.scope.selectedSegment = state.ownerId == nil ? Scope.allCases.firstIndex(of: state.scope)! : -1
         filterBar.owner.isHidden = state.ownerId == nil
         let owner = snapshot?.groups.first { $0.id == state.ownerId }
@@ -103,6 +103,7 @@ final class MainView: NSView, TableViewDelegate, NSSearchFieldDelegate {
         switch selection {
         case let .owner(id): id
         case let .process(pid): snapshot?.processes.first { $0.pid == pid }?.groupId
+        case .category, .part: nil
         }
     }
 
@@ -157,7 +158,7 @@ final class MainView: NSView, TableViewDelegate, NSSearchFieldDelegate {
         selection = nil
         change {
             $0.ownerId = id
-            if $0.view == .owners { $0.sort = .standard(for: $0.metric, in: .processes) }
+            if $0.view != .processes { $0.sort = .standard(for: $0.metric, in: .processes) }
             $0.view = .processes
         }
         table.scrollToTop()
@@ -182,6 +183,15 @@ final class MainView: NSView, TableViewDelegate, NSSearchFieldDelegate {
         case let .owner(id):
             guard let owner = snapshot.groups.first(where: { $0.id == id }) else { return nil }
             return Actions.menu(for: owner, processes: snapshot.processes.filter { $0.groupId == id }, showOwner: showOwner)
+        case .category, .part:
+            let processes = table.content.rows.lazy.compactMap { row -> [Proc]? in
+                switch row {
+                case let .category(purpose, _, _, _, _) where selection == .category(purpose): Breakdown.processes(of: purpose, in: snapshot)
+                case let .part(purpose, part, _, _) where selection == .part(purpose, part.name): part.processes
+                default: nil
+                }
+            }.first
+            return processes.flatMap { Actions.menu(forAll: $0, owners: snapshot.groups, showOwner: showOwner) }
         }
     }
 }

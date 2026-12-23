@@ -9,8 +9,46 @@ public enum ProcessSampler {
         return (UInt64(info.numer), UInt64(info.denom))
     }()
 
+    /// What a process was started with. Reading it copies from the process's own memory, which makes macOS uncompress idle pages, so it is kept.
+    private struct Origin {
+        var startedAtSec: Double
+        var shortName: String
+        var path: String?
+        var args: [String]
+        var env: [String: String]
+        var cwd: String?
+    }
+
+    private static var origins: [Int32: Origin] = [:]
+    private static var round: Int32 = 0
+    /// Rounds between looking again at a process's folder; processes take turns.
+    private static let recheckRounds: Int32 = 15
+
+    /// Not safe to call from two threads at once.
     public static func sampleAll() -> [RawProcess] {
-        allPids().compactMap(sample)
+        round &+= 1
+        let processes = allPids().compactMap(sample)
+        let live = Set(processes.map(\.pid))
+        origins = origins.filter { live.contains($0.key) }
+        return processes
+    }
+
+    /// An exec replaces the program without changing the pid or start time, but it changes the short name or the path.
+    private static func origin(pid: Int32, startedAtSec: Double, shortName: String) -> Origin {
+        if var known = origins[pid], known.startedAtSec == startedAtSec, known.shortName == shortName {
+            guard (pid &+ round) % recheckRounds == 0 else { return known }
+            if executablePath(pid: pid) == known.path {
+                known.cwd = workingDirectory(pid: pid)
+                origins[pid] = known
+                return known
+            }
+        }
+        let (args, env) = argumentsAndEnvironment(pid: pid)
+        let origin = Origin(
+            startedAtSec: startedAtSec, shortName: shortName, path: executablePath(pid: pid), args: args, env: env, cwd: workingDirectory(pid: pid)
+        )
+        origins[pid] = origin
+        return origin
     }
 
     static func allPids() -> [Int32] {
@@ -30,17 +68,19 @@ public enum ProcessSampler {
         } == 0
         var task = proc_taskinfo()
         let taskOK = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, Int32(MemoryLayout<proc_taskinfo>.size)) > 0
-        let (args, env) = argumentsAndEnvironment(pid: pid)
+        let startedAtSec = Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000
+        let name = processName(pid: pid, bsd: bsd)
+        let origin = origin(pid: pid, startedAtSec: startedAtSec, shortName: name)
         return RawProcess(
             pid: pid,
             ppid: Int32(bsd.pbi_ppid),
             uid: bsd.pbi_uid,
-            name: processName(pid: pid, bsd: bsd),
-            path: executablePath(pid: pid),
-            args: args,
-            env: env,
-            cwd: workingDirectory(pid: pid),
-            startedAtSec: Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000,
+            name: name,
+            path: origin.path,
+            args: origin.args,
+            env: origin.env,
+            cwd: origin.cwd,
+            startedAtSec: startedAtSec,
             cpuTimeNs: usageOK ? machToNs(usage.ri_user_time + usage.ri_system_time) : 0,
             footprintBytes: usageOK ? usage.ri_phys_footprint : 0,
             residentBytes: usageOK ? usage.ri_resident_size : 0,

@@ -15,7 +15,7 @@ struct GroupSeed {
 
 /// Decides who is responsible for each process.
 ///
-/// Order: the nearest agent ancestor; the installed app it belongs to; an agent named in the process's environment (detached work);
+/// Order: the iPhone Simulator; the nearest agent ancestor; the installed app it belongs to; an agent named in the process's environment (detached work);
 /// a session that has exited (orphaned work); the nearest app ancestor; the system; else the
 /// launchd job that started it.
 struct Attribution {
@@ -65,6 +65,11 @@ struct Attribution {
     }
 
     private mutating func assign(_ process: RawProcess, conductor: ConductorStore, git: GitInfo, myUid: UInt32) -> String {
+        if let device = Self.simulatorDevice(process) {
+            let id = "simulator"
+            remember(GroupSeed(id: id, kind: .simulator, title: "iPhone Simulator", icon: "a:/Applications/Xcode.app", folder: device))
+            return id
+        }
         if let nearest = nearestAncestor(of: process.pid, where: { classifications[$0]?.agentTool != nil }) {
             let agentPid = outermostSameTool(nearest)
             if agentPid != process.pid, !Self.shells.contains(process.name), ranThroughShell(process.pid, below: agentPid) {
@@ -161,6 +166,13 @@ struct Attribution {
     private static func chat(_ session: ConductorSession?) -> ChatInfo? {
         guard let session, let title = session.title else { return nil }
         return ChatInfo(title: title, workspace: session.directoryName, link: session.link)
+    }
+
+    /// A booted simulator is a whole second system of 200 or more processes, started by launchd rather than by whoever booted it.
+    private static func simulatorDevice(_ process: RawProcess) -> String? {
+        let paths = [process.path, process.args.first, process.args.dropFirst().first]
+        guard paths.contains(where: { $0?.contains("/CoreSimulator/") == true || $0?.contains(".simruntime/") == true }) else { return nil }
+        return NSHomeDirectory() + "/Library/Developer/CoreSimulator/Devices"
     }
 
     static let shells: Set<String> = ["zsh", "bash", "sh", "fish", "dash", "nu", "-zsh", "-bash"]
