@@ -3,21 +3,32 @@ import type { Snapshot } from "./types";
 
 export type Connection = "connecting" | "live" | "lost";
 
-/** Latest snapshot from the engine's event stream; the browser reconnects on its own. */
+/** Latest snapshot from the engine's event stream, read only while the window can be seen. */
 export function useSnapshot(): { snapshot: Snapshot | null; connection: Connection } {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
 
   useEffect(() => {
-    const source = new EventSource("/api/stream");
-    source.onmessage = (event) => {
-      const next = JSON.parse(event.data) as Snapshot;
-      if (!next.system) return;
-      setSnapshot(next);
-      setConnection("live");
+    let source: EventSource | null = null;
+    const follow = () => {
+      if (document.hidden) {
+        source?.close();
+        source = null;
+      } else if (!source) {
+        source = new EventSource("/api/stream");
+        source.onmessage = (event) => {
+          setSnapshot(JSON.parse(event.data) as Snapshot);
+          setConnection("live");
+        };
+        source.onerror = () => setConnection("lost");
+      }
     };
-    source.onerror = () => setConnection("lost");
-    return () => source.close();
+    follow();
+    document.addEventListener("visibilitychange", follow);
+    return () => {
+      document.removeEventListener("visibilitychange", follow);
+      source?.close();
+    };
   }, []);
 
   return { snapshot, connection };

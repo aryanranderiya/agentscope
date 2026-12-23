@@ -7,8 +7,6 @@ import { Icon } from "./Icon";
 import { HeaderCell, ICON_HEIGHT, type Selection, toneClass, useScrollToSelection } from "./Table";
 import { WATERFALL_SAMPLES, Waterfall } from "./Waterfall";
 
-const NO_HISTORY: number[] = [];
-
 /** The key an open process row is remembered by, beside the group ids in the same set. */
 export const processKey = (pid: number) => `process:${pid}`;
 
@@ -107,9 +105,9 @@ function ProcessRow({
       <Owner group={owner} onOwner={onOwner} />
       <span className="waterfall-cell">
         {metric === "memory" ? (
-          <Waterfall values={proc.memoryHistory ?? NO_HISTORY} kind="memory" physical={physicalMemory} />
+          <Waterfall values={proc.memoryHistory} kind="memory" physical={physicalMemory} />
         ) : (
-          <Waterfall values={proc.cpuHistory ?? NO_HISTORY} kind="cpu" physical={physicalMemory} />
+          <Waterfall values={proc.cpuHistory} kind="cpu" physical={physicalMemory} />
         )}
       </span>
       {columns.map((column) => (

@@ -12,6 +12,7 @@ public final class Monitor {
     private var pressureHistory = Ring<PressurePoint>(capacity: Monitor.historyLength)
     private var groupCPU: [String: Ring<Double>] = [:]
     private var groupMemory: [String: Ring<UInt64>] = [:]
+    private var known: [Int32: KnownProcess] = [:]
     private var processCPU: [ProcessKey: Ring<Double>] = [:]
     private var processMemory: [ProcessKey: Ring<UInt64>] = [:]
     private var userNames: [UInt32: String] = [:]
@@ -19,7 +20,7 @@ public final class Monitor {
     private let myPid = getpid()
 
     public static let historyLength = 240
-    /// Below these a process's history draws as blank, so it is not sent: most of the ~1,000 processes are idle.
+    /// Below these a process's or owner's history draws as blank, so it is not sent: most of the ~1,000 processes are idle.
     private static let notableCPU = 2.0
     private static let notableMemory: UInt64 = 64 << 20
 
@@ -32,7 +33,7 @@ public final class Monitor {
         defer { previous = sample }
         let interval = previous.map { Double(sample.takenAtNs &- $0.takenAtNs) / 1e9 } ?? 0
         let before = Dictionary(previous?.processes.map { ($0.pid, $0) } ?? [], uniquingKeysWith: { first, _ in first })
-        let classifications = Dictionary(sample.processes.map { ($0.pid, Classifier.classify($0)) }, uniquingKeysWith: { first, _ in first })
+        let classifications = classify(sample.processes)
         let attribution = Attribution(sample: sample, classifications: classifications, conductor: conductor, git: git, myUid: myUid)
 
         var processes: [Process] = []
@@ -51,7 +52,7 @@ public final class Monitor {
             processCPU[key, default: Ring(capacity: Self.historyLength)].append(cpuPct.rounded())
             processMemory[key, default: Ring(capacity: Self.historyLength)].append(raw.footprintBytes)
             processes.append(Process(
-                pid: raw.pid, ppid: raw.ppid, name: classification.label, label: classification.label,
+                pid: raw.pid, ppid: raw.ppid, name: classification.label,
                 role: classification.role, icon: classification.icon,
                 groupId: attribution.groupId[raw.pid] ?? "system",
                 isCommand: attribution.isCommand.contains(raw.pid),
@@ -83,6 +84,21 @@ public final class Monitor {
         )
     }
 
+    /// Naming a process is the costliest step of a tick, so it is redone only when a process is new or has exec'd into something else.
+    private func classify(_ processes: [RawProcess]) -> [Int32: Classification] {
+        var next: [Int32: KnownProcess] = [:]
+        next.reserveCapacity(processes.count)
+        for raw in processes {
+            if let seen = known[raw.pid], seen.path == raw.path, seen.args == raw.args {
+                next[raw.pid] = seen
+            } else {
+                next[raw.pid] = KnownProcess(path: raw.path, args: raw.args, classification: Classifier.classify(raw))
+            }
+        }
+        known = next
+        return next.mapValues(\.classification)
+    }
+
     private func summarize(_ seeds: [GroupSeed], processes: [Process]) -> [Group] {
         let members = Dictionary(grouping: processes, by: \.groupId)
         var live = Set<String>()
@@ -92,7 +108,7 @@ public final class Monitor {
             live.insert(seed.id)
             let cpu = own.reduce(0) { $0 + $1.cpuPct }
             let memory = own.reduce(UInt64(0)) { $0 + $1.memoryBytes }
-            groupCPU[seed.id, default: Ring(capacity: Self.historyLength)].append(cpu)
+            groupCPU[seed.id, default: Ring(capacity: Self.historyLength)].append(cpu.rounded())
             groupMemory[seed.id, default: Ring(capacity: Self.historyLength)].append(memory)
             return Group(
                 id: seed.id, kind: seed.kind, title: seed.title, subtitle: seed.subtitle, icon: seed.icon,
@@ -102,7 +118,8 @@ public final class Monitor {
                 diskWritePerSec: own.reduce(0) { $0 + $1.diskWritePerSec },
                 idleWakeupsPerSec: own.reduce(0) { $0 + $1.idleWakeupsPerSec },
                 threads: own.reduce(0) { $0 + Int($1.threads) }, processCount: own.count,
-                cpuHistory: groupCPU[seed.id]!.values, memoryHistory: groupMemory[seed.id]!.values,
+                cpuHistory: groupCPU[seed.id]!.values.contains { $0 >= Self.notableCPU } ? groupCPU[seed.id]!.values : nil,
+                memoryHistory: memory >= Self.notableMemory ? groupMemory[seed.id]!.values : nil,
                 activity: activity(of: own)
             )
         }
@@ -177,6 +194,12 @@ public final class Monitor {
         userNames[uid] = name
         return name
     }
+}
+
+private struct KnownProcess {
+    let path: String?
+    let args: [String]
+    let classification: Classification
 }
 
 /// A pid is reused; with its start time it names one process.

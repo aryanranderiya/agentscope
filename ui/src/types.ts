@@ -69,8 +69,9 @@ export interface Group {
   idleWakeupsPerSec: number;
   threads: number;
   processCount: number;
-  cpuHistory: number[];
-  memoryHistory: number[];
+  /** Absent while the owner has stayed idle or small. */
+  cpuHistory?: number[];
+  memoryHistory?: number[];
   activity?: string;
 }
 
@@ -78,7 +79,6 @@ export interface Proc {
   pid: number;
   ppid: number;
   name: string;
-  label: string;
   role?: string;
   icon: string;
   groupId: string;

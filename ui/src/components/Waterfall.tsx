@@ -6,7 +6,7 @@ export const WATERFALL_SAMPLES = 150;
 const HEIGHT = 14;
 
 /** One row of the waterfall: a bar per sample, coloured by how heavy the owner was at that moment. */
-export function Waterfall({ values, kind, physical }: { values: number[]; kind: "cpu" | "memory"; physical: number }) {
+export function Waterfall({ values, kind, physical }: { values?: number[]; kind: "cpu" | "memory"; physical: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -15,7 +15,7 @@ export function Waterfall({ values, kind, physical }: { values: number[]; kind: 
     const scale = window.devicePixelRatio || 1;
     context.setTransform(scale, 0, 0, scale, 0, 0);
     context.clearRect(0, 0, WATERFALL_SAMPLES, HEIGHT);
-    const recent = values.slice(-WATERFALL_SAMPLES);
+    const recent = (values ?? []).slice(-WATERFALL_SAMPLES);
     const start = WATERFALL_SAMPLES - recent.length;
     recent.forEach((value, index) => {
       const level = kind === "cpu" ? cpuLevel(value) : memoryLevel(value, physical);

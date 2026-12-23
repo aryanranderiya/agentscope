@@ -80,8 +80,9 @@ public struct Group: Codable, Sendable {
     public var idleWakeupsPerSec: Double
     public var threads: Int
     public var processCount: Int
-    public var cpuHistory: [Double]
-    public var memoryHistory: [UInt64]
+    /// Nil while the owner has stayed idle or small.
+    public var cpuHistory: [Double]?
+    public var memoryHistory: [UInt64]?
     public var activity: String?
 }
 
@@ -103,7 +104,6 @@ public struct Process: Codable, Sendable {
     public var pid: Int32
     public var ppid: Int32
     public var name: String
-    public var label: String
     public var role: String?
     public var icon: String
     public var groupId: String

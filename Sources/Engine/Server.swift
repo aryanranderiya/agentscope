@@ -11,8 +11,8 @@ public final class Server {
     private let interval: TimeInterval
     private let queue = DispatchQueue(label: "agentscope.server")
     private var listener: NWListener?
-    private var latest = Data("{}".utf8)
-    private var streams: [ObjectIdentifier: NWConnection] = [:]
+    private var latest: Snapshot?
+    private var streams: [ObjectIdentifier: Stream] = [:]
     private let encoder = JSONEncoder()
 
     public init(monitor: Monitor, uiRoot: String?, interval: TimeInterval) {
@@ -36,8 +36,8 @@ public final class Server {
             while let self {
                 let started = Date()
                 do {
-                    let data = try self.encoder.encode(self.monitor.tick())
-                    self.queue.async { self.publish(data) }
+                    let snapshot = try self.monitor.tick()
+                    self.queue.async { self.publish(snapshot) }
                 } catch {
                     FileHandle.standardError.write(Data("sample failed: \(error)\n".utf8))
                 }
@@ -48,15 +48,56 @@ public final class Server {
         thread.start()
     }
 
-    private func publish(_ data: Data) {
-        latest = data
+    /// A window that is reading the live updates.
+    private final class Stream {
+        let connection: NWConnection
+        var isSending = false
+        /// A newer snapshot arrived while the last one was still being sent.
+        var isBehind = false
+
+        init(_ connection: NWConnection) {
+            self.connection = connection
+        }
+    }
+
+    private func publish(_ snapshot: Snapshot) {
+        latest = snapshot
+        send(to: Array(streams.values))
+    }
+
+    /// At most one update is in flight per window: a window that stops reading skips updates instead of queueing them in memory.
+    private func send(to targets: [Stream]) {
+        for stream in targets where stream.isSending { stream.isBehind = true }
+        let ready = targets.filter { !$0.isSending }
+        guard !ready.isEmpty, let json = latestJSON() else { return }
         var frame = Data("data: ".utf8)
-        frame.append(data)
+        frame.append(json)
         frame.append(Data("\n\n".utf8))
-        for connection in streams.values {
-            connection.send(content: frame, completion: .contentProcessed { [weak self] error in
-                if error != nil { self?.queue.async { self?.drop(connection) } }
+        for stream in ready {
+            stream.isSending = true
+            stream.isBehind = false
+            stream.connection.send(content: frame, completion: .contentProcessed { [weak self] error in
+                guard let self else { return }
+                stream.isSending = false
+                if error != nil { self.drop(stream.connection) } else if stream.isBehind { self.send(to: [stream]) }
             })
+        }
+    }
+
+    private func latestJSON() -> Data? {
+        guard let latest else { return nil }
+        do {
+            return try encoder.encode(latest)
+        } catch {
+            FileHandle.standardError.write(Data("snapshot could not be encoded: \(error)\n".utf8))
+            return nil
+        }
+    }
+
+    /// A closed window sends nothing more; without a pending read its connection would linger until the next failed send.
+    private func watchForClose(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, done, error in
+            if done || error != nil { self?.drop(connection) } else { self?.watchForClose(connection) }
         }
     }
 
@@ -100,12 +141,14 @@ public final class Server {
         let query = Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
         switch (method, components.path) {
         case ("GET", "/api/snapshot"):
-            respond(connection, status: 200, type: "application/json", body: latest)
+            respond(connection, status: 200, type: "application/json", body: latestJSON() ?? Data("{}".utf8))
         case ("GET", "/api/stream"):
             let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n"
             connection.send(content: Data(header.utf8), completion: .contentProcessed { _ in })
-            streams[ObjectIdentifier(connection)] = connection
-            publish(latest)
+            let stream = Stream(connection)
+            streams[ObjectIdentifier(connection)] = stream
+            watchForClose(connection)
+            send(to: [stream])
         case ("GET", "/api/icon"):
             guard let key = query["key"], let png = icons.png(key: key, dark: query["theme"] != "light") else {
                 return respond(connection, status: 404, body: Data("no icon".utf8))
