@@ -16,7 +16,7 @@ struct Container {
 }
 
 /// What runs inside OrbStack's virtual machine, which macOS sees as one large process. Read on its own thread, so a slow engine never delays a tick.
-final class ContainerStore: @unchecked Sendable {
+public final class ContainerStore: @unchecked Sendable {
     private static let socketPath = NSHomeDirectory() + "/.orbstack/run/docker.sock"
     private static let interval: TimeInterval = 5
     private static let firstInterval: TimeInterval = 1
@@ -41,7 +41,7 @@ final class ContainerStore: @unchecked Sendable {
 
     var containers: [Container] { lock.withLock { latest } }
 
-    static func stop(id: String) throws {
+    public static func stop(id: String) throws {
         _ = try call("POST", "/containers/\(id)/stop")
     }
 

@@ -1,98 +1,57 @@
 import AppKit
 import Engine
 import SamplerCore
-import WebKit
 
-/// The app: runs the engine in-process and shows the UI in a window whose toolbar is the web UI's own.
-final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
-    private static let port: UInt16 = 7878
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let main = MainView()
     private var window: NSWindow!
-    private var server: Server!
+    private var feed: Feed!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let ui = Bundle.main.resourceURL!.appendingPathComponent("ui").path
-        server = Server(monitor: Monitor(source: .socket(SamplerSocket.path)), uiRoot: ui, interval: 2)
-        do {
-            try server.start(port: Self.port)
-        } catch {
-            fatal("AgentScope could not start its engine on port \(Self.port): \(error)")
-        }
-
-        let configuration = WKWebViewConfiguration()
-        configuration.userContentController.add(self, name: "window")
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: "document.documentElement.classList.add('native')",
-            injectionTime: .atDocumentStart, forMainFrameOnly: true
-        ))
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.setValue(false, forKey: "drawsBackground")
-        webView.navigationDelegate = self
-
+        NSApp.mainMenu = Self.menu()
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
         window.title = "AgentScope"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
+        window.toolbar = main.toolbar.toolbar
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = NSColor(name: nil) { NSColor(cgColor: ($0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? Theme.dark : .light)[.background])! }
+        window.addTitlebarAccessoryViewController(main.filterBar)
         window.minSize = NSSize(width: 900, height: 560)
-        window.contentView = webView
-        window.setFrameAutosaveName("AgentScopeMain")
+        window.contentView = main
+        window.delegate = self
         window.center()
+        window.setFrameAutosaveName("AgentScopeMain")
         window.makeKeyAndOrderFront(nil)
-        placeTrafficLights()
-        for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didExitFullScreenNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in self?.placeTrafficLights() }
-        }
-        webView.load(URLRequest(url: URL(string: "http://127.0.0.1:\(Self.port)/")!))
+        window.makeFirstResponder(main.table)
+        feed = Feed(monitor: Monitor(source: .socket(SamplerSocket.path)), interval: 2) { [main] in main.receive($0) }
+        feed.start()
         NSApp.activate()
-    }
-
-    /// Centre the window buttons in the web toolbar's height instead of the default 28 pt title bar.
-    private static let toolbarHeight: CGFloat = 52
-    private static let buttonInset: CGFloat = 20
-
-    private func placeTrafficLights() {
-        let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-        let buttons = kinds.compactMap { window.standardWindowButton($0) }
-        guard let first = buttons.first, let container = first.superview?.superview else { return }
-        var frame = container.frame
-        frame.size.height = Self.toolbarHeight
-        frame.origin.y = window.frame.height - Self.toolbarHeight
-        container.frame = frame
-        let spacing = buttons.count > 1 ? buttons[1].frame.minX - first.frame.minX : 20
-        for (index, button) in buttons.enumerated() {
-            button.setFrameOrigin(NSPoint(
-                x: Self.buttonInset + CGFloat(index) * spacing,
-                y: (Self.toolbarHeight - button.frame.height) / 2
-            ))
-        }
+        if let picture = Picture(arguments: CommandLine.arguments) { picture.take(of: main) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func windowDidChangeOcclusionState(_ notification: Notification) { main.setVisible(window.occlusionState.contains(.visible)) }
 
-    /// The web toolbar asks the window to start a drag or to zoom, as a native title bar would.
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        switch message.body as? String {
-        case "drag":
-            if let event = NSApp.currentEvent { window.performDrag(with: event) }
-        case "zoom":
-            window.zoom(nil)
-        default:
-            break
+    private static func menu() -> NSMenu {
+        let menu = NSMenu()
+        let add = { (title: String, items: [(String, Selector, String)]) in
+            let submenu = NSMenu(title: title)
+            for (name, action, key) in items { submenu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
         }
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        fatal("AgentScope could not load its UI: \(error.localizedDescription)")
-    }
-
-    private func fatal(_ message: String) -> Never {
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.runModal()
-        exit(1)
+        add("AgentScope", [
+            ("About AgentScope", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            ("Hide AgentScope", #selector(NSApplication.hide(_:)), "h"), ("Quit AgentScope", #selector(NSApplication.terminate(_:)), "q"),
+        ])
+        add("Edit", [
+            ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+            ("Select All", #selector(NSText.selectAll(_:)), "a"), ("Find", #selector(MainView.performFindPanelAction(_:)), "f"),
+        ])
+        add("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Zoom", #selector(NSWindow.performZoom(_:)), "")])
+        return menu
     }
 }
 
