@@ -14,6 +14,7 @@ struct ConductorSession {
     var workspacePath: String?
     /// Opens the chat in Conductor.
     var link: String?
+    var updatedAt: Double?
 }
 
 /// Read-only view of Conductor's sessions, refreshed at most every few seconds.
@@ -21,6 +22,11 @@ final class ConductorStore {
     private let path: String
     private var cache: [String: ConductorSession] = [:]
     private var loadedAt = Date.distantPast
+    private static let dates: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
     private static let refreshInterval: TimeInterval = 3
 
     init(path: String = NSHomeDirectory() + "/Library/Application Support/com.conductor.app/conductor.db") {
@@ -45,7 +51,7 @@ final class ConductorStore {
         sqlite3_busy_timeout(db, 200)
         let query = """
         select s.id, s.title, s.status, s.model, s.agent_type, s.estimated_cost_usd, s.context_used_percent,
-               w.workspace_name, w.directory_name, w.branch, w.workspace_path, s.workspace_id
+               w.workspace_name, w.directory_name, w.branch, w.workspace_path, s.workspace_id, s.updated_at
         from sessions s left join workspaces w on w.id = s.workspace_id
         """
         var statement: OpaquePointer?
@@ -62,7 +68,8 @@ final class ConductorStore {
                 agentType: text(statement, 4), costUsd: double(statement, 5), contextPct: double(statement, 6),
                 workspaceName: text(statement, 7), directoryName: text(statement, 8), branch: text(statement, 9),
                 workspacePath: text(statement, 10),
-                link: text(statement, 11).map { "conductor://workspace?id=\($0)&session=\(id)" }
+                link: text(statement, 11).map { "conductor://workspace?id=\($0)&session=\(id)" },
+                updatedAt: text(statement, 12).flatMap(Self.dates.date)?.timeIntervalSince1970
             )
         }
         cache = fresh

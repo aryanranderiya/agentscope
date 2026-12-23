@@ -10,6 +10,7 @@ struct Container {
     var cpuPct: Double
     var memoryBytes: UInt64
     var threads: Int32
+    var isInUse: Bool
 
     /// Containers sit in the process list beside real pids, so theirs are negative and stable for the container's life.
     var listId: Int32 { -2 - (Int32(id.prefix(7), radix: 16) ?? 0) }
@@ -22,6 +23,9 @@ public final class ContainerStore: @unchecked Sendable {
     private static let firstInterval: TimeInterval = 1
     private let lock = NSLock()
     private var latest: [Container] = []
+    /// A container is unused only after this long without sending anything; one just seen gets the benefit of the doubt.
+    private static let unusedAfter: TimeInterval = 10 * 60
+    private var traffic: [String: (sentBytes: UInt64, changedAt: Date)] = [:]
     private var cpuBefore: [String: (nanoseconds: UInt64, at: Date)] = [:]
 
     init() {
@@ -63,21 +67,27 @@ public final class ContainerStore: @unchecked Sendable {
             let usage: UInt64?
             let stats: Detail?
         }
+        struct Network: Decodable { let tx_bytes: UInt64 }
         struct Pids: Decodable { let current: Int32? }
         let cpu_stats: CPU
         let memory_stats: Memory
         let pids_stats: Pids
+        let networks: [String: Network]?
     }
 
     private func read() -> [Container] {
         do {
             let listings = try JSONDecoder().decode([Listing].self, from: Self.call("GET", "/containers/json"))
+            var trafficNow: [String: (sentBytes: UInt64, changedAt: Date)] = [:]
             var cpuNow: [String: (nanoseconds: UInt64, at: Date)] = [:]
             let containers = listings.compactMap { listing -> Container? in
                 guard let stats = Self.stats(of: listing.Id) else { return nil }
                 let used = stats.cpu_stats.cpu_usage.total_usage
                 let now = Date()
                 cpuNow[listing.Id] = (used, now)
+                let sent = (stats.networks ?? [:]).values.reduce(UInt64(0)) { $0 + $1.tx_bytes }
+                let lastSent = traffic[listing.Id].flatMap { $0.sentBytes == sent ? $0.changedAt : nil } ?? now
+                trafficNow[listing.Id] = (sent, lastSent)
                 var cpuPct = 0.0
                 if let before = cpuBefore[listing.Id], used >= before.nanoseconds {
                     cpuPct = Double(used - before.nanoseconds) / 1e9 / now.timeIntervalSince(before.at) * 100
@@ -87,10 +97,11 @@ public final class ContainerStore: @unchecked Sendable {
                     id: listing.Id, name: String(listing.Names.first?.drop { $0 == "/" } ?? listing.Id.prefix(12)), image: listing.Image,
                     folder: listing.Labels["com.docker.compose.project.working_dir"], createdAt: listing.Created, cpuPct: cpuPct,
                     memoryBytes: memory - min(memory, stats.memory_stats.stats?.inactive_file ?? 0),
-                    threads: stats.pids_stats.current ?? 0
+                    threads: stats.pids_stats.current ?? 0, isInUse: now.timeIntervalSince(lastSent) < Self.unusedAfter
                 )
             }
             cpuBefore = cpuNow
+            traffic = trafficNow
             return containers
         } catch let error as UnixSocketError where error.code == ENOENT || error.code == ECONNREFUSED {
             return [] // OrbStack is not running.

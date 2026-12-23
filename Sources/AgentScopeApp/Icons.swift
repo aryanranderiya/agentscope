@@ -12,13 +12,19 @@ final class Icons {
 
     private var images: [Key: CGImage?] = [:]
 
-    /// A Rex tile ("r:node"), an app's own icon ("a:/…/X.app"), or the generic executable ("x"); upside down, for the list's top-left origin.
+    /// A Rex tile ("r:node"), an app's own icon ("a:/…/X.app"), a system symbol ("s:moon"), or the generic executable ("x"); upside down, for the list's top-left origin.
     func image(_ name: String, height: CGFloat, isDark: Bool, scale: CGFloat) -> CGImage? {
         let key = Key(name: name, height: height * scale, isDark: isDark)
         if let known = images[key] { return known }
         let image = autoreleasepool { render(name, height: height, isDark: isDark, scale: scale) }
         images[key] = .some(image)
         return image
+    }
+
+    func menuImage(_ name: String) -> NSImage? {
+        guard let source = source(name)?.copy() as? NSImage else { return nil }
+        source.size = NSSize(width: name.hasPrefix("r:") ? 16 * Self.aspect : 18, height: name.hasPrefix("r:") ? 16 : 18)
+        return source
     }
 
     private func render(_ name: String, height: CGFloat, isDark: Bool, scale: CGFloat) -> CGImage? {
@@ -51,6 +57,10 @@ final class Icons {
         if name.hasPrefix("a:") { return NSWorkspace.shared.icon(forFile: String(name.dropFirst(2))) }
         if name.hasPrefix("r:") {
             return Bundle.main.url(forResource: String(name.dropFirst(2)), withExtension: "png", subdirectory: "icons").flatMap(NSImage.init(contentsOf:))
+        }
+        if name.hasPrefix("s:") {
+            return NSImage(systemSymbolName: String(name.dropFirst(2)), accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular).applying(.init(paletteColors: [.systemIndigo])))
         }
         return NSWorkspace.shared.icon(for: .unixExecutable)
     }

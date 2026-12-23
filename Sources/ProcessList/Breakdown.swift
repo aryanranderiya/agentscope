@@ -4,6 +4,7 @@ import Foundation
 /// What a process is there for. Every process belongs to exactly one, so the categories add up to the whole Mac.
 public enum Purpose: String, CaseIterable {
     case leftovers = "Left behind by finished chats"
+    case quiet = "Quiet chats"
     case agents = "Agent chats"
     case helpers = "Agent helpers and MCP servers"
     case commands = "Commands agents are running"
@@ -15,8 +16,10 @@ public enum Purpose: String, CaseIterable {
 
     private static let browserNames: Set<String> = ["Dia", "Helium", "ego lite", "Google Chrome", "Safari", "Arc", "Firefox", "Brave Browser", "Microsoft Edge", "Zen"]
 
-    static func of(_ proc: Proc, owner: Group) -> Purpose {
+    static func of(_ proc: Proc, owner: Group, now: Double) -> Purpose {
+        if proc.containerInUse == true { return .containers }
         if owner.kind == .orphaned { return .leftovers }
+        if owner.quietFor(now: now) != nil { return .quiet }
         if owner.kind == .simulator { return .simulator }
         if proc.containerId != nil || owner.title == "OrbStack" { return .containers }
         switch owner.kind {
@@ -47,7 +50,7 @@ public struct Breakdown {
         var icons: [String: String] = [:]
         for proc in snapshot.processes {
             guard let owner = owners[proc.groupId] else { continue }
-            let category = Purpose.of(proc, owner: owner)
+            let category = Purpose.of(proc, owner: owner, now: snapshot.takenAt)
             let (name, icon) = Self.part(proc, owner, category, byPid)
             members[category, default: [:]][name, default: []].append(proc)
             if icons[name] == nil || proc.pid == owner.agent?.pid { icons[name] = icon }
@@ -61,7 +64,7 @@ public struct Breakdown {
 
     public static func processes(of purpose: Purpose, in snapshot: Snapshot) -> [Proc] {
         let owners = Dictionary(snapshot.groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return snapshot.processes.filter { proc in owners[proc.groupId].map { Purpose.of(proc, owner: $0) == purpose } ?? false }
+        return snapshot.processes.filter { proc in owners[proc.groupId].map { Purpose.of(proc, owner: $0, now: snapshot.takenAt) == purpose } ?? false }
     }
 
     private static func part(_ proc: Proc, _ owner: Group, _ category: Purpose, _ byPid: [Int32: Proc]) -> (String, String) {

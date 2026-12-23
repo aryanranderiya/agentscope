@@ -31,6 +31,12 @@ public enum SystemSampler {
         )
     }
 
+    /// Pages ever compressed and uncompressed. Any process may read these, so the app does it without the root helper.
+    public static func compressorTraffic() -> (compressed: UInt64, uncompressed: UInt64, pageSize: UInt64) {
+        let vm = vmStatistics()
+        return (vm.compressions, vm.decompressions, UInt64(sysctlInt64("hw.pagesize")))
+    }
+
     private static func cpuTicks() -> (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64) {
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)

@@ -30,12 +30,16 @@ struct Attribution {
     private var order: [String] = []
     /// Live agent process for each session id, so detached work joins its agent instead of looking orphaned.
     private var agentBySession: [String: Int32] = [:]
+    private var agentsByWorkspace: [String: [Int32]] = [:]
 
     init(sample: RawSample, classifications: [Int32: Classification], conductor: ConductorStore, git: GitInfo, myUid: UInt32) {
         byPid = Dictionary(sample.processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         self.classifications = classifications
         for process in sample.processes where classifications[process.pid]?.agentTool != nil {
             if let session = Self.sessionId(process) { agentBySession[session] = process.pid }
+            if let workspace = process.cwd.flatMap(Self.conductorWorkspace), outermostSameTool(process.pid) == process.pid {
+                agentsByWorkspace[workspace, default: []].append(process.pid)
+            }
         }
         for process in sample.processes {
             groupId[process.pid] = assign(process, conductor: conductor, git: git, myUid: myUid)
@@ -77,6 +81,11 @@ struct Attribution {
             }
             return agentGroup(pid: agentPid, conductor: conductor, git: git)
         }
+        // Dev servers agents start in a Rex tab are Rex's children, but the workspace they run in belongs to one chat.
+        if let agentPid = workspaceAgent(process) {
+            if !Self.shells.contains(process.name) { isCommand.insert(process.pid) }
+            return agentGroup(pid: agentPid, conductor: conductor, git: git)
+        }
         // An installed app an agent happened to open is yours, not the agent's work, though it inherited the agent's environment.
         if let app = installedApp(of: process.pid) { return appGroup(app) }
         let detachedFrom = process.env["CLAUDE_PID"].flatMap(Int32.init).flatMap { classifications[$0]?.agentTool != nil ? $0 : nil }
@@ -104,6 +113,25 @@ struct Attribution {
         return id
     }
 
+    /// The one live agent of the Conductor workspace a terminal's process is running in.
+    private func workspaceAgent(_ process: RawProcess) -> Int32? {
+        guard let cwd = process.cwd, let workspace = Self.conductorWorkspace(cwd), let agents = agentsByWorkspace[workspace], agents.count == 1,
+              nearestAncestor(of: process.pid, where: { byPid[$0]?.path.map(Self.isTerminal) == true }) != nil else { return nil }
+        return agents[0]
+    }
+
+    /// ".../conductor/workspaces/<repo>/<name>" for a folder anywhere inside it.
+    private static func conductorWorkspace(_ path: String) -> String? {
+        let root = NSHomeDirectory() + "/conductor/workspaces/"
+        guard path.hasPrefix(root) else { return nil }
+        let parts = path.dropFirst(root.count).split(separator: "/")
+        return parts.count >= 2 ? root + parts[0] + "/" + parts[1] : nil
+    }
+
+    private static func isTerminal(_ path: String) -> Bool {
+        ["/Rex Server.app/", "/Rex.app/", "/Terminal.app/", "/iTerm.app/", "/Ghostty.app/", "/Warp.app/"].contains { path.contains($0) }
+    }
+
     private mutating func appGroup(_ bundle: String) -> String {
         let id = "app:\(bundle)"
         let name = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
@@ -128,7 +156,8 @@ struct Attribution {
         let info = AgentInfo(
             tool: tool, toolName: Classifier.toolNames[tool] ?? tool, pid: pid, sessionTitle: session?.title, status: session?.status, model: session?.model,
             costUsd: session?.costUsd, contextPct: session?.contextPct, workspace: workspace,
-            branch: session?.branch ?? repo?.branch, startedAt: process.startedAtSec
+            branch: session?.branch ?? repo?.branch, startedAt: process.startedAtSec,
+            quietSince: session?.status == "working" ? nil : session?.updatedAt
         )
         remember(GroupSeed(
             id: id, kind: .agent, title: session?.title ?? "\(Classifier.toolNames[tool] ?? tool) in \(workspace ?? "?")",

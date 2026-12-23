@@ -14,6 +14,9 @@ public final class Monitor {
     private var pressureHistory = Ring<PressurePoint>(capacity: Monitor.historyLength)
     private var groupCPU: [String: Ring<Double>] = [:]
     private var groupMemory: [String: Ring<UInt64>] = [:]
+    private var trafficBefore: (compressed: UInt64, uncompressed: UInt64, atNs: UInt64)?
+    /// Points each reading adds to the histories: more than one when readings come slower than the time axis.
+    private var points = 1
     private var known: [Int32: KnownProcess] = [:]
     private var processCPU: [ProcessKey: Ring<Double>] = [:]
     private var processMemory: [ProcessKey: Ring<UInt64>] = [:]
@@ -22,6 +25,8 @@ public final class Monitor {
     private let myPid = getpid()
 
     public static let historyLength = 240
+    /// Seconds one point of history stands for.
+    public static let secondsPerPoint = 2.0
     /// Below these a process's or owner's history draws as blank, so it is not sent: most of the ~1,000 processes are idle.
     private static let notableCPU = 2.0
     private static let notableMemory: UInt64 = 64 << 20
@@ -34,6 +39,7 @@ public final class Monitor {
         let sample = try source.take()
         defer { previous = sample }
         let interval = previous.map { Double(sample.takenAtNs &- $0.takenAtNs) / 1e9 } ?? 0
+        points = min(Self.historyLength, max(1, Int((interval / Self.secondsPerPoint).rounded())))
         let before = Dictionary(previous?.processes.map { ($0.pid, $0) } ?? [], uniquingKeysWith: { first, _ in first })
         let classifications = classify(sample.processes)
         var attribution = Attribution(sample: sample, classifications: classifications, conductor: conductor, git: git, myUid: myUid)
@@ -89,7 +95,7 @@ public final class Monitor {
                 groupId: attribution.groupId[container.listId]!, isCommand: attribution.isCommand.contains(container.listId),
                 user: "container", cpuPct: container.cpuPct, memoryBytes: container.memoryBytes, powerWatts: 0, diskReadPerSec: 0,
                 diskWritePerSec: 0, threads: container.threads, idleWakeupsPerSec: 0, cwd: container.folder,
-                command: container.image, startedAt: container.createdAt, killable: false, containerId: container.id,
+                command: container.image, startedAt: container.createdAt, killable: false, containerId: container.id, containerInUse: container.isInUse,
                 cpuHistory: history.cpu, memoryHistory: history.memory
             ))
         }
@@ -107,8 +113,8 @@ public final class Monitor {
 
     /// Adds a reading to a row's history and returns what is worth drawing of it.
     private func record(_ key: ProcessKey, cpu: Double, memory: UInt64) -> (cpu: [Double]?, memory: [UInt64]?) {
-        processCPU[key, default: Ring(capacity: Self.historyLength)].append(cpu.rounded())
-        processMemory[key, default: Ring(capacity: Self.historyLength)].append(memory)
+        processCPU[key, default: Ring(capacity: Self.historyLength)].append(cpu.rounded(), times: points)
+        processMemory[key, default: Ring(capacity: Self.historyLength)].append(memory, times: points)
         let cpuValues = processCPU[key]!.values
         return (cpuValues.contains { $0 >= Self.notableCPU } ? cpuValues : nil, memory >= Self.notableMemory ? processMemory[key]!.values : nil)
     }
@@ -137,8 +143,8 @@ public final class Monitor {
             live.insert(seed.id)
             let cpu = own.reduce(0) { $0 + $1.cpuPct }
             let memory = own.reduce(UInt64(0)) { $0 + $1.memoryBytes }
-            groupCPU[seed.id, default: Ring(capacity: Self.historyLength)].append(cpu.rounded())
-            groupMemory[seed.id, default: Ring(capacity: Self.historyLength)].append(memory)
+            groupCPU[seed.id, default: Ring(capacity: Self.historyLength)].append(cpu.rounded(), times: points)
+            groupMemory[seed.id, default: Ring(capacity: Self.historyLength)].append(memory, times: points)
             return Group(
                 id: seed.id, kind: seed.kind, title: seed.title, subtitle: seed.subtitle, icon: seed.icon,
                 agentName: seed.agentName, chat: seed.chat, agent: seed.agent, folder: seed.folder, cpuPct: cpu, memoryBytes: memory,
@@ -179,7 +185,7 @@ public final class Monitor {
             let total = max(user + system + idleTicks, 1)
             cpu = CPUPoint(user: user / total * 100, system: system / total * 100)
             idle = idleTicks / total * 100
-            cpuHistory.append(cpu)
+            cpuHistory.append(cpu, times: points)
         } else {
             cpu = CPUPoint(user: 0, system: 0)
         }
@@ -194,7 +200,7 @@ public final class Monitor {
         default: .normal
         }
         let pressure = PressurePoint(pct: Double(100 - now.memoryStatusLevel), level: level)
-        pressureHistory.append(pressure)
+        pressureHistory.append(pressure, times: points)
         return SystemFigures(
             cpu: CPUFigures(
                 userPct: cpu.user, systemPct: cpu.system, idlePct: idle,
@@ -205,7 +211,7 @@ public final class Monitor {
                 physicalBytes: now.physicalMemoryBytes, usedBytes: app + wired + compressed + kernelHeld, appBytes: app,
                 wiredBytes: wired, compressedBytes: compressed,
                 cachedFilesBytes: (now.externalPages + now.purgeablePages) * page,
-                swapUsedBytes: now.swapUsedBytes, pressurePct: pressure.pct, pressureLevel: level,
+                swapUsedBytes: now.swapUsedBytes, churnPerSec: memoryChurn(), pressurePct: pressure.pct, pressureLevel: level,
                 history: pressureHistory.values
             ),
             disk: DiskFigures(
@@ -215,6 +221,14 @@ public final class Monitor {
             logicalCores: now.logicalCores,
             loadAverage: now.loadAverage
         )
+    }
+
+    private func memoryChurn() -> Double {
+        let now = SystemSampler.compressorTraffic(), atNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+        defer { trafficBefore = (now.compressed, now.uncompressed, atNs) }
+        guard let before = trafficBefore, atNs > before.atNs else { return 0 }
+        let pages = min(now.compressed &- before.compressed, now.uncompressed &- before.uncompressed)
+        return Double(pages * now.pageSize) / (Double(atNs - before.atNs) / 1e9)
     }
 
     private func userName(_ uid: UInt32) -> String {
@@ -245,8 +259,8 @@ struct Ring<Element> {
         self.capacity = capacity
     }
 
-    mutating func append(_ value: Element) {
-        values.append(value)
+    mutating func append(_ value: Element, times: Int = 1) {
+        values.append(contentsOf: repeatElement(value, count: times))
         if values.count > capacity { values.removeFirst(values.count - capacity) }
     }
 }

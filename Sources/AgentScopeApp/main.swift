@@ -6,6 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let main = MainView()
     private var window: NSWindow!
     private var feed: Feed!
+    private var status: StatusMenu?
+    private static let secondsInView = 2.0, secondsInBackground = 10.0
     private let redraws = Redraws(arguments: CommandLine.arguments)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -24,18 +26,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.minSize = NSSize(width: 900, height: 560)
         window.contentView = main
         window.delegate = self
+        window.isReleasedWhenClosed = false
         window.center()
         window.setFrameAutosaveName("AgentScopeMain")
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(main.table)
-        feed = Feed(monitor: Monitor(source: .socket(SamplerSocket.path)), interval: 2) { [main] in main.receive($0) }
+        let picture = Picture(arguments: CommandLine.arguments)
+        if picture == nil { status = StatusMenu { [weak self] in self?.showWindow(owner: $0) } }
+        feed = Feed(monitor: Monitor(source: .socket(SamplerSocket.path)), interval: Self.secondsInView) { [weak self, main] result in
+            main.receive(result)
+            if case let .success(snapshot) = result { self?.status?.receive(snapshot) }
+        }
         feed.start()
         NSApp.activate()
-        if let picture = Picture(arguments: CommandLine.arguments) { picture.take(of: main) }
+        picture?.take(of: main)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func windowDidChangeOcclusionState(_ notification: Notification) { main.setVisible(window.occlusionState.contains(.visible)) }
+    /// Closing the window leaves the menu bar icon watching.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func windowWillClose(_ notification: Notification) { NSApp.setActivationPolicy(.accessory) }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showWindow(owner: nil)
+        return false
+    }
+
+    private func showWindow(owner: String?) {
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if let owner { main.tableDidOpenOwner(owner) }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        let visible = window.occlusionState.contains(.visible)
+        main.setVisible(visible)
+        feed?.interval = visible ? Self.secondsInView : Self.secondsInBackground
+    }
 
     private static func menu() -> NSMenu {
         let menu = NSMenu()

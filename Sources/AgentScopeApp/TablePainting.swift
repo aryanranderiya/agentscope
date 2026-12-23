@@ -140,7 +140,7 @@ extension TableView {
         case let .category(category, totals, count, share, open):
             background(frame, index, isSelected, striped: true)
             chevron(open, x: 15, midY: frame.midY, isSelected)
-            let isWaste = category == .leftovers
+            let isWaste = category == .leftovers || category == .quiet
             label(
                 category.rawValue, "\(count)", x: 28, end: layout.stripX - 8, midY: frame.midY, ink: isSelected ? .onAccent : isWaste ? .orange : .text,
                 isSelected, face: .title
@@ -187,8 +187,8 @@ extension TableView {
         let midY = frame.midY
         chevron(open, x: 15, midY: midY, isSelected)
         painter.icon(proc.icon, x: 28, midY: midY, height: Self.iconHeight)
-        let isQuiet = content.metric == .cpu && Level.cpu(proc.cpuPct) == .idle
-        label(proc.displayName, proc.place(owner: owner), x: 59, end: name.upperBound - 8, midY: midY, ink: isSelected ? .onAccent : isQuiet ? .text2 : .text, isSelected)
+        let isIdle = content.metric == .cpu && Level.cpu(proc.cpuPct) == .idle
+        label(proc.displayName, proc.place(owner: owner), x: 59, end: name.upperBound - 8, midY: midY, ink: isSelected ? .onAccent : isIdle ? .text2 : .text, isSelected)
 
         if let hover, hover.row == index, hover.column == .agent || hover.column == .chat, let span = hover.column.flatMap({ layout.spans[$0] }),
            hover.column == .agent || !owner.chatTitle.isEmpty {
@@ -197,10 +197,11 @@ extension TableView {
         let ownerInk: Ink = isSelected ? .onAccent : owner.isAgent ? .text : .text2
         painter.icon(owner.icon, x: agent.lowerBound + 8, midY: midY, height: 14)
         painter.text(owner.displayName, x: agent.lowerBound + 33, midY: midY, width: agent.upperBound - agent.lowerBound - 41, .body, ownerInk)
-        let isOrphan = owner.kind == .orphaned
+        let isOrphan = owner.kind == .orphaned, isShared = proc.containerInUse == true, isQuiet = owner.quietFor(now: content.now) != nil
+        if isQuiet { painter.icon("s:moon.zzz.fill", x: chat.upperBound - 28, midY: midY, height: 11) }
         label(
-            owner.chatTitle, isOrphan ? "agent exited" : owner.chat?.workspace, x: chat.lowerBound + 8, end: chat.upperBound - 8, midY: midY, ink: ownerInk,
-            isSelected, noteInk: isOrphan ? .orange : .text2, keepsNote: true
+            owner.chatTitle, isOrphan ? isShared ? "in use" : "agent exited" : owner.chat?.workspace, x: chat.lowerBound + 8, end: chat.upperBound - (isQuiet ? 32 : 8), midY: midY, ink: ownerInk,
+            isSelected, noteInk: isOrphan && !isShared ? .orange : .text2, keepsNote: true
         )
         strip(cpu: proc.cpuHistory, memory: proc.memoryHistory, midY, layout)
         figures(proc, proc, midY, layout, isSelected, showsOk: true)
@@ -228,6 +229,11 @@ extension TableView {
             painter.text("Agent exited, still running", x: 59, midY: midY + 9, width: end - 59, .small, isSelected ? .onAccent2 : .orange)
         } else if group.isAgent, hasNote {
             let width = group.workspaceNote.map { painter.text($0, x: 59, midY: midY + 9, width: end - 59, .small, noteInk) + 6 } ?? 0
+            if let quiet = group.quietFor(now: content.now) {
+                let titleWidth = min(end - 59, painter.text(group.title, x: 59, midY: midY - 8, width: end - 59, .title, titleInk))
+                painter.icon("s:moon.zzz.fill", x: 59 + titleWidth + 6, midY: midY - 8, height: 11)
+                painter.text("quiet \(Format.duration(quiet))", x: 59 + titleWidth + 26, midY: midY - 7.5, width: end - 85 - titleWidth, .small, noteInk)
+            }
             painter.text(group.agent?.branch ?? "", x: 59 + width, midY: midY + 9, width: end - 59 - width, .monoSmall, isSelected ? .onAccent2 : .text3)
         }
         strip(cpu: group.cpuHistory, memory: group.memoryHistory, midY, layout)

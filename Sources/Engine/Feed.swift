@@ -3,12 +3,19 @@ import Foundation
 /// Takes a reading every few seconds on its own thread and hands each one to the main queue.
 public final class Feed {
     private let monitor: Monitor
-    private let interval: TimeInterval
+    private let lock = NSLock()
+    private var seconds: TimeInterval
+    /// Seconds between readings; a change applies from the next one.
+    public var interval: TimeInterval {
+        get { lock.withLock { seconds } }
+        set { lock.withLock { seconds = newValue } }
+    }
+
     private let deliver: (Result<Snapshot, Error>) -> Void
 
     public init(monitor: Monitor, interval: TimeInterval, deliver: @escaping (Result<Snapshot, Error>) -> Void) {
         self.monitor = monitor
-        self.interval = interval
+        seconds = interval
         self.deliver = deliver
     }
 

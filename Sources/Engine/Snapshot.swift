@@ -40,6 +40,8 @@ public struct MemoryFigures: Codable, Sendable {
     public var compressedBytes: UInt64
     public var cachedFilesBytes: UInt64
     public var swapUsedBytes: UInt64
+    /// Bytes a second both compressed and uncompressed: memory in use that no longer fits.
+    public var churnPerSec: Double
     public var pressurePct: Double
     public var pressureLevel: PressureLevel
     public var history: [PressurePoint]
@@ -108,6 +110,8 @@ public struct AgentInfo: Codable, Sendable {
     public var workspace: String?
     public var branch: String?
     public var startedAt: Double
+    /// When the chat last did anything; nil while it is working or when that is not known.
+    public var quietSince: Double?
 }
 
 public struct Process: Codable, Sendable {
@@ -133,6 +137,8 @@ public struct Process: Codable, Sendable {
     public var killable: Bool
     /// Set for a container inside OrbStack; its pid is a made-up negative number.
     public var containerId: String?
+    /// A container that has sent network traffic lately, so something still uses it.
+    public var containerInUse: Bool?
     /// Nil while the process has stayed idle or small.
     public var cpuHistory: [Double]?
     public var memoryHistory: [UInt64]?

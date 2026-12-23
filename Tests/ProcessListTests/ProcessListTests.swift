@@ -97,6 +97,36 @@ final class ProcessListTests: XCTestCase {
         XCTAssertEqual(shown, [20, 21], "each process can be picked, and quit, on its own")
     }
 
+    func testQuietChatsAndUsedContainersAreNotMistakenForWaste() {
+        var quiet = group("agent", .agent, agent: "Claude Code", chat: "Fix login")
+        quiet.agent = AgentInfo(tool: "claude", toolName: "Claude Code", pid: 2, startedAt: 0, quietSince: 1000)
+        XCTAssertNil(quiet.quietFor(now: 1000 + 29 * 60))
+        XCTAssertEqual(Purpose.of(proc(2, owner: "agent"), owner: quiet, now: 1000 + 31 * 60), .quiet)
+        quiet.agent?.quietSince = nil
+        XCTAssertEqual(Purpose.of(proc(2, owner: "agent"), owner: quiet, now: 1e9), .agents, "a working chat is never quiet")
+        var database = proc(-5, owner: "gone")
+        database.containerId = "abc"
+        database.containerInUse = true
+        let gone = group("gone", .orphaned, agent: "Claude Code")
+        XCTAssertEqual(Purpose.of(database, owner: gone, now: 0), .containers, "another chat may be using what a finished one started")
+        database.containerInUse = false
+        XCTAssertEqual(Purpose.of(database, owner: gone, now: 0), .leftovers)
+    }
+
+    func testOneWarningAfterAMinuteOfThrashing() {
+        var watch = MemoryWatch()
+        var warnings: [Double] = []
+        for second in stride(from: 0.0, through: 45 * 60, by: 10) {
+            var reading = snapshot([])
+            reading.takenAt = second
+            reading.system.memory.churnPerSec = second < 20 * 60 || second >= 32 * 60 ? 500 * 1024 * 1024 : 0
+            if watch.add(reading) { warnings.append(second) }
+        }
+        XCTAssertEqual(warnings.first, 60, "a short burst is normal")
+        XCTAssertEqual(warnings.count, 2, "a second one only after half an hour")
+        XCTAssertGreaterThanOrEqual(warnings[1] - warnings[0], 30 * 60)
+    }
+
     func testFormats() {
         XCTAssertEqual(Format.bytes(UInt64(1_610_612_736)), "1.50 GB")
         XCTAssertEqual(Format.bytes(UInt64(1_084_227_584)), "1.01 GB")
@@ -134,7 +164,7 @@ final class ProcessListTests: XCTestCase {
             cpu: CPUFigures(userPct: 0, systemPct: 0, idlePct: 100, threads: 0, processes: 0, history: []),
             memory: MemoryFigures(
                 physicalBytes: 1 << 34, usedBytes: 0, appBytes: 0, wiredBytes: 0, compressedBytes: 0, cachedFilesBytes: 0, swapUsedBytes: 0,
-                pressurePct: 0, pressureLevel: .normal, history: []
+                churnPerSec: 0, pressurePct: 0, pressureLevel: .normal, history: []
             ),
             disk: DiskFigures(readBytesPerSec: 0, writtenBytesPerSec: 0), logicalCores: 8, loadAverage: []
         )

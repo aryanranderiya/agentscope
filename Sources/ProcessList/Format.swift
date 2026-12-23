@@ -37,7 +37,11 @@ public enum Format {
     }
 
     public static func since(_ start: Double, now: Double) -> String {
-        let seconds = Int(max(0, now - start))
+        duration(max(0, now - start))
+    }
+
+    public static func duration(_ interval: TimeInterval) -> String {
+        let seconds = Int(interval)
         if seconds < 60 { return "\(seconds)s" }
         let minutes = seconds / 60
         if minutes < 60 { return "\(minutes)m" }
