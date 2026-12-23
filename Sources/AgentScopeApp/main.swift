@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let redraws { return redraws.run() }
+        let picture = Picture(arguments: CommandLine.arguments)
         NSApp.mainMenu = Self.menu()
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -28,16 +29,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.center()
-        window.setFrameAutosaveName("AgentScopeMain")
+        if picture?.isDemo != true { window.setFrameAutosaveName("AgentScopeMain") }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(main.table)
-        let picture = Picture(arguments: CommandLine.arguments)
         if picture == nil { status = StatusMenu { [weak self] in self?.showWindow(owner: $0) } }
         feed = Feed(monitor: Monitor(source: .socket(SamplerSocket.path)), interval: Self.secondsInView) { [weak self, main] result in
             main.receive(result)
             if case let .success(snapshot) = result { self?.status?.receive(snapshot) }
         }
-        feed.start()
+        if picture?.isDemo != true { feed.start() }
         NSApp.activate()
         picture?.take(of: main)
     }

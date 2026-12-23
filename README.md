@@ -2,20 +2,43 @@
 
 A Mac process monitor that shows which AI agent, and which chat, started each process.
 
+![Every process, with the agent and chat that started it](docs/processes.png)
+
 Activity Monitor tells you that `node` is using 4 GB. AgentScope tells you it is the dev server your "Mobile app redesign" chat started.
 
 ## What it shows
 
-- **Processes:** every process in one list, heaviest first, with the agent or app and the chat that started it.
-- **By owner:** the same processes grouped by chat and app.
-- **Where it goes:** everything sorted by purpose (chats, MCP servers, browsers, containers, macOS), adding up to the whole Mac.
-- **Quiet chats:** chats that have done nothing for 30 minutes, and what closing them would free.
-- **Leftovers:** work a finished chat left running. A container that still has network traffic is not counted.
-- **Warnings:** the menu bar icon turns orange, and you get a notification, when the Mac spends its time compressing and uncompressing memory.
+### Every process, and who started it
 
-Right-click any line to quit it, stop a container, open its chat or show its folder.
+The heaviest process comes first, with its agent or app, its chat and the last five minutes. Click a row to see its folder, its full command and everything that led to it. Click a chat to see only what that chat is running.
 
-It recognises Claude Code, Codex, OpenCode, Cursor Agent, Gemini CLI, Amp, Droid, Goose, Crush, Kiro, Copilot, Junie and Kimi. Chat titles and quiet times come from [Conductor](https://conductor.build); agents in a plain terminal are named by their folder. Containers are read from OrbStack.
+### Each chat, and what it is running
+
+![Processes grouped by chat](docs/owners.png)
+
+Open a chat to see the commands it is running and the helpers it keeps open, such as MCP servers. A moon marks a chat that has done nothing for 30 minutes.
+
+### Where the memory and CPU go
+
+![Everything by purpose, adding up to the whole Mac](docs/breakdown.png)
+
+Every process is sorted by what it is for, so the figures add up to the whole Mac. Orange marks what you can probably close: quiet chats, and work a finished chat left running. A container that still has network traffic is not counted as left behind.
+
+### Warnings in the menu bar
+
+The menu bar icon turns orange, and you get a notification, when your Mac has spent a minute compressing and uncompressing memory instead of doing your work. Its menu lists the quiet chats and the heaviest ones. It keeps watching when you close the window.
+
+### Quit, stop, open
+
+Right-click any line to quit it, stop a container, open its chat or show its folder. AgentScope follows your Mac's light or dark appearance.
+
+![The light appearance, showing only what agents are running](docs/light.png)
+
+The screenshots show made-up data.
+
+### What it recognises
+
+Claude Code, Codex, OpenCode, Cursor Agent, Gemini CLI, Amp, Droid, Goose, Crush, Kiro, Copilot, Junie and Kimi. Chat titles and quiet times come from [Conductor](https://conductor.build); agents in a plain terminal are named by their folder. Containers are read from OrbStack.
 
 ## Install
 
@@ -55,7 +78,7 @@ The list is drawn on the CPU into two shared surfaces. Drawing on the GPU added 
 
 ```sh
 swift test
-build/AgentScope.app/Contents/MacOS/AgentScope --picture out.png breakdown memory   # save the window as a picture
+open -n -W build/AgentScope.app --args --picture "$PWD/out.png" breakdown memory demo   # save the window as a picture, with made-up data
 open -n -W build/AgentScope.app --args --redraws "$PWD/redraws.txt"                 # which windows keep redrawing the screen
 ```
 

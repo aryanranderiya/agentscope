@@ -1,10 +1,11 @@
 import AppKit
+import Engine
 import ProcessList
 import ScreenCaptureKit
 
-/// `AgentScope --picture out.png [owners|breakdown] [memory|energy|disk] [agents|apps|system] [open] [narrow] [light] [scroll] [front]`: saves the window as a picture, then quits.
+/// `AgentScope --picture out.png [owners|breakdown] [memory|energy|disk] [agents|apps|system] [open] [narrow] [light] [scroll] [front] [demo]`: saves the window as a picture, then quits.
 ///
-/// Prints how long a frame takes to draw. With Screen Recording allowed the picture is the whole window; without it, the list and footer.
+/// `demo` shows a made-up Mac, for pictures others will see. Prints how long a frame takes to draw. With Screen Recording allowed the picture is the whole window; without it, the list and footer.
 struct Picture {
     private let path: String
     private let options: Set<String>
@@ -15,7 +16,15 @@ struct Picture {
         options = Set(arguments[(index + 2)...])
     }
 
+    var isDemo: Bool { options.contains("demo") }
+
     func take(of main: MainView) {
+        if isDemo {
+            // The sharpest screen, at the size the README shows.
+            let screen = NSScreen.screens.max { $0.backingScaleFactor < $1.backingScaleFactor }!
+            main.window!.setFrame(NSRect(x: screen.frame.midX - 600, y: screen.frame.midY - 380, width: 1200, height: 760), display: true)
+            (0..<5).forEach { _ in main.receive(.success(Demo.snapshot())) }
+        }
         if options.contains("light") { NSApp.appearance = NSAppearance(named: .aqua) }
         main.change { state in
             if options.contains("owners") { state.view = .owners }
@@ -42,7 +51,15 @@ struct Picture {
             if options.contains("narrow"), let id = main.ownerId(of: first) { main.tableDidOpenOwner(id) }
         }
         if options.contains("scroll") { main.table.scrollPages(3) }
-        if options.contains("front") { NSApp.activate(ignoringOtherApps: true) }
+        saveOnceInFront(main, triesLeft: options.contains("front") ? 10 : 0)
+    }
+
+    /// Controls are greyed out unless the app is in front, and macOS may take a few requests to allow that.
+    private func saveOnceInFront(_ main: MainView, triesLeft: Int) {
+        if triesLeft > 0, !NSApp.isActive {
+            NSApp.activate(ignoringOtherApps: true)
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { saveOnceInFront(main, triesLeft: triesLeft - 1) }
+        }
         // Lets the window server show the last change.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { save(main) }
     }
