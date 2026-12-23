@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/format.ts","./src/levels.ts","./src/main.tsx","./src/model.ts","./src/theme.ts","./src/types.ts","./src/usesnapshot.ts","./src/components/contextmenu.tsx","./src/components/footer.tsx","./src/components/graph.tsx","./src/components/icon.tsx","./src/components/table.tsx","./src/components/waterfall.tsx"],"version":"5.9.3"}

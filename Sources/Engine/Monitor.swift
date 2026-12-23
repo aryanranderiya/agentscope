@@ -1,0 +1,178 @@
+import Darwin
+import Foundation
+import SamplerCore
+
+/// Turns successive raw samples into snapshots: rates, footer figures, attribution and history.
+public final class Monitor {
+    private let source: SampleSource
+    private let conductor = ConductorStore()
+    private let git = GitInfo()
+    private var previous: RawSample?
+    private var cpuHistory = Ring<CPUPoint>(capacity: Monitor.historyLength)
+    private var pressureHistory = Ring<PressurePoint>(capacity: Monitor.historyLength)
+    private var groupCPU: [String: Ring<Double>] = [:]
+    private var groupMemory: [String: Ring<UInt64>] = [:]
+    private var userNames: [UInt32: String] = [:]
+    private let myUid = getuid()
+    private let myPid = getpid()
+
+    public static let historyLength = 240
+
+    public init(source: SampleSource) {
+        self.source = source
+    }
+
+    public func tick() throws -> Snapshot {
+        let sample = try source.take()
+        defer { previous = sample }
+        let interval = previous.map { Double(sample.takenAtNs &- $0.takenAtNs) / 1e9 } ?? 0
+        let before = Dictionary(previous?.processes.map { ($0.pid, $0) } ?? [], uniquingKeysWith: { first, _ in first })
+        let classifications = Dictionary(sample.processes.map { ($0.pid, Classifier.classify($0)) }, uniquingKeysWith: { first, _ in first })
+        let attribution = Attribution(sample: sample, classifications: classifications, conductor: conductor, git: git, myUid: myUid)
+
+        var processes: [Process] = []
+        processes.reserveCapacity(sample.processes.count)
+        for raw in sample.processes {
+            let old = before[raw.pid].flatMap { $0.startedAtSec == raw.startedAtSec ? $0 : nil }
+            let rate = { (now: UInt64, then: UInt64?) -> Double in
+                guard let then, interval > 0, now >= then else { return 0 }
+                return Double(now - then) / interval
+            }
+            let classification = classifications[raw.pid]!
+            processes.append(Process(
+                pid: raw.pid, ppid: raw.ppid, name: classification.label, label: classification.label,
+                role: classification.role, icon: classification.icon,
+                groupId: attribution.groupId[raw.pid] ?? "system",
+                isCommand: attribution.isCommand.contains(raw.pid),
+                user: userName(raw.uid),
+                cpuPct: rate(raw.cpuTimeNs, old?.cpuTimeNs) / 1e9 * 100,
+                memoryBytes: raw.footprintBytes,
+                powerWatts: rate(raw.energyNj, old?.energyNj) / 1e9,
+                diskReadPerSec: rate(raw.diskReadBytes, old?.diskReadBytes),
+                diskWritePerSec: rate(raw.diskWrittenBytes, old?.diskWrittenBytes),
+                threads: raw.threads,
+                idleWakeupsPerSec: rate(raw.idleWakeups, old?.idleWakeups),
+                cwd: raw.cwd,
+                command: raw.args.joined(separator: " "),
+                startedAt: raw.startedAtSec,
+                killable: raw.uid == myUid && raw.pid != myPid && raw.pid > 1
+            ))
+        }
+
+        let groups = summarize(attribution.groups, processes: processes)
+        let system = systemFigures(sample, interval: interval, processes: processes)
+        return Snapshot(
+            takenAt: Date().timeIntervalSince1970, intervalSec: interval, complete: previous != nil,
+            system: system, groups: groups, processes: processes
+        )
+    }
+
+    private func summarize(_ seeds: [GroupSeed], processes: [Process]) -> [Group] {
+        let members = Dictionary(grouping: processes, by: \.groupId)
+        var live = Set<String>()
+        let groups = seeds.compactMap { seed -> Group? in
+            let own = members[seed.id] ?? []
+            guard !own.isEmpty else { return nil }
+            live.insert(seed.id)
+            let cpu = own.reduce(0) { $0 + $1.cpuPct }
+            let memory = own.reduce(UInt64(0)) { $0 + $1.memoryBytes }
+            groupCPU[seed.id, default: Ring(capacity: Self.historyLength)].append(cpu)
+            groupMemory[seed.id, default: Ring(capacity: Self.historyLength)].append(memory)
+            return Group(
+                id: seed.id, kind: seed.kind, title: seed.title, subtitle: seed.subtitle, icon: seed.icon,
+                agent: seed.agent, folder: seed.folder, cpuPct: cpu, memoryBytes: memory,
+                powerWatts: own.reduce(0) { $0 + $1.powerWatts },
+                diskReadPerSec: own.reduce(0) { $0 + $1.diskReadPerSec },
+                diskWritePerSec: own.reduce(0) { $0 + $1.diskWritePerSec },
+                idleWakeupsPerSec: own.reduce(0) { $0 + $1.idleWakeupsPerSec },
+                threads: own.reduce(0) { $0 + Int($1.threads) }, processCount: own.count,
+                cpuHistory: groupCPU[seed.id]!.values, memoryHistory: groupMemory[seed.id]!.values,
+                activity: activity(of: own)
+            )
+        }
+        groupCPU = groupCPU.filter { live.contains($0.key) }
+        groupMemory = groupMemory.filter { live.contains($0.key) }
+        return groups
+    }
+
+    /// The busiest commands an agent is running, e.g. "pytest · 4 workers, vite".
+    private func activity(of processes: [Process]) -> String? {
+        var seen = Set<String>()
+        let roles = processes
+            .filter(\.isCommand)
+            .sorted { $0.cpuPct > $1.cpuPct }
+            .map { $0.role ?? $0.name }
+            .filter { seen.insert($0).inserted }
+        return roles.isEmpty ? nil : roles.prefix(2).joined(separator: ", ")
+    }
+
+    private func systemFigures(_ sample: RawSample, interval: Double, processes: [Process]) -> SystemFigures {
+        let now = sample.system
+        let cpu: CPUPoint
+        var idle = 0.0
+        if let then = previous?.system {
+            let user = Double(now.cpuTicksUser &- then.cpuTicksUser) + Double(now.cpuTicksNice &- then.cpuTicksNice)
+            let system = Double(now.cpuTicksSystem &- then.cpuTicksSystem)
+            let idleTicks = Double(now.cpuTicksIdle &- then.cpuTicksIdle)
+            let total = max(user + system + idleTicks, 1)
+            cpu = CPUPoint(user: user / total * 100, system: system / total * 100)
+            idle = idleTicks / total * 100
+            cpuHistory.append(cpu)
+        } else {
+            cpu = CPUPoint(user: 0, system: 0)
+        }
+        let page = now.pageSize
+        let app = (now.internalPages - min(now.purgeablePages, now.internalPages)) * page
+        let wired = now.wiredPages * page
+        let compressed = now.compressorPages * page
+        let kernelHeld = now.physicalMemoryBytes - min(now.managedPages * page, now.physicalMemoryBytes)
+        let level: PressureLevel = switch now.pressureLevel {
+        case 4: .critical
+        case 2: .warning
+        default: .normal
+        }
+        let pressure = PressurePoint(pct: Double(100 - now.memoryStatusLevel), level: level)
+        pressureHistory.append(pressure)
+        return SystemFigures(
+            cpu: CPUFigures(
+                userPct: cpu.user, systemPct: cpu.system, idlePct: idle,
+                threads: processes.reduce(0) { $0 + Int($1.threads) }, processes: processes.count,
+                history: cpuHistory.values
+            ),
+            memory: MemoryFigures(
+                physicalBytes: now.physicalMemoryBytes, usedBytes: app + wired + compressed + kernelHeld, appBytes: app,
+                wiredBytes: wired, compressedBytes: compressed,
+                cachedFilesBytes: (now.externalPages + now.purgeablePages) * page,
+                swapUsedBytes: now.swapUsedBytes, pressurePct: pressure.pct, pressureLevel: level,
+                history: pressureHistory.values
+            ),
+            disk: DiskFigures(
+                readBytesPerSec: processes.reduce(0) { $0 + $1.diskReadPerSec },
+                writtenBytesPerSec: processes.reduce(0) { $0 + $1.diskWritePerSec }
+            ),
+            logicalCores: now.logicalCores,
+            loadAverage: now.loadAverage
+        )
+    }
+
+    private func userName(_ uid: UInt32) -> String {
+        if let name = userNames[uid] { return name }
+        let name = getpwuid(uid).map { String(cString: $0.pointee.pw_name) } ?? String(uid)
+        userNames[uid] = name
+        return name
+    }
+}
+
+struct Ring<Element> {
+    let capacity: Int
+    private(set) var values: [Element] = []
+
+    init(capacity: Int) {
+        self.capacity = capacity
+    }
+
+    mutating func append(_ value: Element) {
+        values.append(value)
+        if values.count > capacity { values.removeFirst(values.count - capacity) }
+    }
+}
