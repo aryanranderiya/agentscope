@@ -7,6 +7,8 @@ struct GroupSeed {
     var title: String
     var subtitle: String?
     var icon: String
+    var agentName: String?
+    var chat: ChatInfo?
     var agent: AgentInfo?
     var folder: String?
 }
@@ -20,7 +22,7 @@ struct Attribution {
     private(set) var groupId: [Int32: String] = [:]
     /// Processes an agent ran through its shell tool: its actual work, as opposed to MCP or language servers.
     private(set) var isCommand: Set<Int32> = []
-    private(set) var groups: [GroupSeed] = []
+    var groups: [GroupSeed] { order.compactMap { seeds[$0] } }
 
     private let byPid: [Int32: RawProcess]
     private let classifications: [Int32: Classification]
@@ -38,7 +40,28 @@ struct Attribution {
         for process in sample.processes {
             groupId[process.pid] = assign(process, conductor: conductor, git: git, myUid: myUid)
         }
-        groups = order.compactMap { seeds[$0] }
+    }
+
+    /// Who started a container, found from its project folder: the subagent that owns the worktree, else a live agent working in it, else OrbStack itself.
+    mutating func assign(_ container: Container, host: Int32?, worktrees: SubagentWorktrees, conductor: ConductorStore, git: GitInfo) {
+        let owner = container.folder.flatMap { folder -> String? in
+            if let session = worktrees.sessionId(forPath: folder) {
+                return agentBySession[session].map { "agent:\($0)" }
+                    ?? orphanGroup(session: session, fallbackFolder: folder, workspaceName: nil, conductor: conductor)
+            }
+            let root = git.repo(containing: folder)?.root ?? folder
+            return liveAgent(workingIn: root)
+        }
+        groupId[container.listId] = owner ?? host.flatMap { groupId[$0] } ?? "system"
+        if owner != nil { isCommand.insert(container.listId) }
+    }
+
+    private func liveAgent(workingIn root: String) -> String? {
+        let owners = byPid.values.compactMap { process -> String? in
+            guard let cwd = process.cwd, cwd == root || cwd.hasPrefix(root + "/"), let id = groupId[process.pid], id.hasPrefix("agent:") else { return nil }
+            return id
+        }
+        return Dictionary(grouping: owners) { $0 }.max { ($0.value.count, $0.key) < ($1.value.count, $1.key) }?.key
     }
 
     private mutating func assign(_ process: RawProcess, conductor: ConductorStore, git: GitInfo, myUid: UInt32) -> String {
@@ -105,7 +128,8 @@ struct Attribution {
         remember(GroupSeed(
             id: id, kind: .agent, title: session?.title ?? "\(Classifier.toolNames[tool] ?? tool) in \(workspace ?? "?")",
             subtitle: [workspace, info.branch].compactMap { $0 }.joined(separator: " · "),
-            icon: classifications[pid]?.icon ?? "x", agent: info, folder: folder
+            icon: classifications[pid]?.icon ?? "x",
+            agentName: info.toolName, chat: Self.chat(session), agent: info, folder: folder
         ))
         return id
     }
@@ -113,16 +137,30 @@ struct Attribution {
     /// Work an agent session started that outlived the agent process.
     private mutating func orphanGroup(_ process: RawProcess, conductor: ConductorStore, git: GitInfo) -> String? {
         guard let sessionId = Self.sessionId(process) else { return nil }
+        return orphanGroup(
+            session: sessionId, fallbackFolder: process.env["CONDUCTOR_WORKSPACE_PATH"] ?? process.cwd,
+            workspaceName: process.env["CONDUCTOR_WORKSPACE_NAME"], conductor: conductor
+        )
+    }
+
+    private mutating func orphanGroup(session sessionId: String, fallbackFolder: String?, workspaceName: String?, conductor: ConductorStore) -> String {
         let id = "orphan:\(sessionId)"
         if seeds[id] != nil { return id }
         let session = conductor.session(id: sessionId)
-        let workspace = session?.directoryName ?? process.env["CONDUCTOR_WORKSPACE_NAME"]
+        let tool = session?.agentType.flatMap { Classifier.agentTools[$0] != nil ? $0 : nil } ?? "claude"
         remember(GroupSeed(
-            id: id, kind: .orphaned, title: session?.title ?? workspace ?? process.cwd.map(Self.folderName) ?? "Exited agent",
-            subtitle: "Agent exited, still running", icon: "r:claude-code",
-            folder: session?.workspacePath ?? process.env["CONDUCTOR_WORKSPACE_PATH"] ?? process.cwd
+            id: id, kind: .orphaned,
+            title: session?.title ?? session?.directoryName ?? workspaceName ?? fallbackFolder.map(Self.folderName) ?? "Exited agent",
+            subtitle: "Agent exited, still running", icon: "r:\(Classifier.agentTools[tool]!)",
+            agentName: Classifier.toolNames[tool], chat: Self.chat(session),
+            folder: session?.workspacePath ?? fallbackFolder
         ))
         return id
+    }
+
+    private static func chat(_ session: ConductorSession?) -> ChatInfo? {
+        guard let session, let title = session.title else { return nil }
+        return ChatInfo(title: title, workspace: session.directoryName, link: session.link)
     }
 
     static let shells: Set<String> = ["zsh", "bash", "sh", "fish", "dash", "nu", "-zsh", "-bash"]

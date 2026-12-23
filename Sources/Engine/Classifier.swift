@@ -30,7 +30,7 @@ enum Classifier {
         "turbo": "turborepo", "python": "python", "python3": "python", "pytest": "python", "uv": "uv", "uvx": "uv",
         "mise": "mise", "git": "git", "gh": "github", "docker": "docker", "dockerd": "docker",
         "com.docker.backend": "docker", "orbstack": "orbstack", "OrbStack Helper": "orbstack",
-        "postgres": "postgres", "psql": "postgres", "redis-server": "redis", "redis-cli": "redis",
+        "postgres": "postgres", "psql": "postgres", "redis": "redis", "redis-server": "redis", "redis-cli": "redis",
         "sqlite3": "sqlite", "ollama": "ollama", "tailscale": "tailscale", "tailscaled": "tailscale",
         "caddy": "caddy", "zsh": "shell", "-zsh": "shell", "bash": "shell", "-bash": "shell", "sh": "shell",
         "fish": "shell", "nu": "shell", "bfs": "shell", "ugrep": "shell", "nvim": "neovim", "vim": "vim", "emacs": "emacs", "nano": "nano",
@@ -50,6 +50,13 @@ enum Classifier {
         "consul": "consul", "nomad": "nomad", "packer": "packer", "vagrant": "vagrant", "bazel": "bazel",
         "buck2": "buck", "sublime_text": "sublime", "micro": "micro", "kak": "kakoune", "deno": "node",
     ]
+
+    /// A container's tile, from the last part of its image name.
+    static func icon(image: String) -> String {
+        let name = image.split(separator: "/").last?.split(whereSeparator: { ":@".contains($0) }).first.map(String.init) ?? image
+        let known = [name] + name.split(separator: "-").map(String.init)
+        return "r:\(known.lazy.compactMap { rexIcons[$0] }.first ?? "docker")"
+    }
 
     static let interpreters: Set<String> = ["node", "bun", "deno", "python", "python3", "ruby", "uv", "uvx"]
 

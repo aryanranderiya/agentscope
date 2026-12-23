@@ -70,6 +70,9 @@ public struct Group: Codable, Sendable {
     public var title: String
     public var subtitle: String?
     public var icon: String
+    /// The agent's product name ("Claude Code"), for running and exited agents alike.
+    public var agentName: String?
+    public var chat: ChatInfo?
     public var agent: AgentInfo?
     public var folder: String?
     public var cpuPct: Double
@@ -84,6 +87,13 @@ public struct Group: Codable, Sendable {
     public var cpuHistory: [Double]?
     public var memoryHistory: [UInt64]?
     public var activity: String?
+}
+
+/// The Conductor chat an agent belongs to.
+public struct ChatInfo: Codable, Sendable {
+    public var title: String
+    public var workspace: String?
+    public var link: String?
 }
 
 public struct AgentInfo: Codable, Sendable {
@@ -121,6 +131,8 @@ public struct Process: Codable, Sendable {
     public var command: String
     public var startedAt: Double
     public var killable: Bool
+    /// Set for a container inside OrbStack; its pid is a made-up negative number.
+    public var containerId: String?
     /// Nil while the process has stayed idle or small.
     public var cpuHistory: [Double]?
     public var memoryHistory: [UInt64]?

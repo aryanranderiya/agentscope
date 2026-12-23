@@ -30,24 +30,11 @@ public enum SampleSource: Sendable {
     private static let decoder = JSONDecoder()
 
     private static func fetch(path: String) throws -> RawSample {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw SampleSourceError.connect(path, errno) }
-        defer { close(fd) }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-            buffer.copyBytes(from: Array(path.utf8.prefix(buffer.count - 1)) + [0])
-        }
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard connected == 0 else { throw SampleSourceError.connect(path, errno) }
-        var data = Data()
-        var chunk = [UInt8](repeating: 0, count: 1 << 16)
-        while true {
-            let count = Darwin.read(fd, &chunk, chunk.count)
-            if count <= 0 { break }
-            data.append(chunk, count: count)
+        let data: Data
+        do {
+            data = try UnixSocket.exchange(path: path)
+        } catch let error as UnixSocketError {
+            throw SampleSourceError.connect(path, error.code)
         }
         do { return try decoder.decode(RawSample.self, from: data) } catch { throw SampleSourceError.decode(error) }
     }

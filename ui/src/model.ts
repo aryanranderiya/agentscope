@@ -41,7 +41,7 @@ export const TAB_COLUMNS: Record<Metric, ColumnId[]> = {
   disk: ["written", "read", "cpu", "pid"],
 };
 
-export type SortColumn = ColumnId | "name" | "owner";
+export type SortColumn = ColumnId | "name" | "agent" | "chat";
 
 export interface Sort {
   column: SortColumn;
@@ -53,7 +53,7 @@ export function defaultSort(metric: Metric): Sort {
 }
 
 function byFigure(column: SortColumn, a: Figures, b: Figures): number {
-  return column === "name" || column === "owner" ? 0 : COLUMNS[column].value(a) - COLUMNS[column].value(b);
+  return column === "name" || column === "agent" || column === "chat" ? 0 : COLUMNS[column].value(a) - COLUMNS[column].value(b);
 }
 
 export const compareGroups = (sort: Sort) => (a: Group, b: Group) => {
@@ -143,6 +143,12 @@ export const PROCESS_COLUMNS: Record<Metric, ColumnId[]> = {
   disk: ["written", "read", "cpu", "pid"],
 };
 
+/** The agent's product or the app; an exited agent keeps its name. */
+export const ownerName = (owner: Group) => owner.agentName ?? owner.title;
+
+/** The Conductor chat, or for an agent outside Conductor where it runs; empty for apps and the system. */
+export const chatTitle = (owner: Group) => owner.chat?.title ?? (owner.agentName ? owner.title.replace(`${owner.agentName} in `, "") : "");
+
 export interface OwnedProc {
   proc: Proc;
   owner: Group;
@@ -159,7 +165,8 @@ export interface ProcessFilter {
 export function flatProcesses(procs: Proc[], groups: Group[], filter: ProcessFilter, sort: Sort): OwnedProc[] {
   const owners = new Map(groups.map((g) => [g.id, g]));
   const query = filter.text.trim().toLowerCase();
-  const order = sort.column === "owner" ? null : compareProcs(sort);
+  const order = compareProcs(sort);
+  const byText = sort.column === "agent" ? ownerName : sort.column === "chat" ? chatTitle : null;
   return procs
     .flatMap((proc) => {
       const owner = owners.get(proc.groupId);
@@ -168,13 +175,15 @@ export function flatProcesses(procs: Proc[], groups: Group[], filter: ProcessFil
     .filter(({ proc, owner }) => {
       if (filter.ownerId ? owner.id !== filter.ownerId : !SCOPE_TESTS[filter.scope](owner)) return false;
       if (!query) return true;
-      return [proc.name, proc.role, proc.command, proc.cwd, String(proc.pid), owner.title, owner.subtitle].some((text) =>
+      return [proc.name, proc.role, proc.command, proc.cwd, String(proc.pid), owner.title, owner.subtitle, owner.agentName].some((text) =>
         text?.toLowerCase().includes(query),
       );
     })
     .sort((a, b) => {
-      if (order) return order(a.proc, b.proc);
-      const byOwner = a.owner.title.localeCompare(b.owner.title) || a.owner.id.localeCompare(b.owner.id);
+      if (!byText) return order(a.proc, b.proc);
+      const [left, right] = [byText(a.owner), byText(b.owner)];
+      if (!left !== !right) return left ? -1 : 1;
+      const byOwner = left.localeCompare(right) || a.owner.id.localeCompare(b.owner.id);
       return (sort.descending ? -byOwner : byOwner) || b.proc.cpuPct - a.proc.cpuPct;
     });
 }
@@ -194,6 +203,7 @@ export function ancestry(proc: Proc, byPid: Map<number, Proc>): Proc[] {
 
 /** The last two folders of where a process runs, or nothing when that says little (an app, the system, the home folder). */
 export function place({ proc, owner }: OwnedProc): string | null {
+  if (proc.containerId) return proc.command.split("@")[0];
   const path = proc.cwd && shortPath(proc.cwd);
   if (!path?.startsWith("~/") || path.startsWith("~/Library/") || owner.kind === "app") return null;
   return path.split("/").slice(-2).join("/");

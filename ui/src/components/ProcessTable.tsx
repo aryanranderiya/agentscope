@@ -1,7 +1,7 @@
 import { type CSSProperties, Fragment, useMemo } from "react";
 import { shortPath, since } from "../format";
 import { cpuLevel } from "../levels";
-import { ancestry, COLUMNS, type ColumnId, type OwnedProc, place, procTitle, type Sort, type SortColumn } from "../model";
+import { ancestry, chatTitle, COLUMNS, type ColumnId, type OwnedProc, ownerName, place, procTitle, type Sort, type SortColumn } from "../model";
 import type { Group, Metric, Proc } from "../types";
 import { Icon } from "./Icon";
 import { HeaderCell, ICON_HEIGHT, type Selection, toneClass, useScrollToSelection } from "./Table";
@@ -36,7 +36,7 @@ export function ProcessTable(props: Props) {
   const template = useMemo(
     () =>
       ({
-        "--columns": `minmax(0, 1fr) minmax(0, 1fr) ${WATERFALL_SAMPLES + 16}px ${columns.map((c) => `${COLUMNS[c].width}px`).join(" ")}`,
+        "--columns": `minmax(0, 1fr) 128px minmax(0, 1fr) ${WATERFALL_SAMPLES + 16}px ${columns.map((c) => `${COLUMNS[c].width}px`).join(" ")}`,
       }) as CSSProperties,
     [columns],
   );
@@ -47,7 +47,8 @@ export function ProcessTable(props: Props) {
     <div className="table" style={template}>
       <div className="table-head" role="row">
         <HeaderCell label="Process" column="name" sort={sort} onSort={onSort} align="left" />
-        <HeaderCell label="Started By" column="owner" sort={sort} onSort={onSort} align="owner" />
+        <HeaderCell label="Agent or App" column="agent" sort={sort} onSort={onSort} align="start" />
+        <HeaderCell label="Chat" column="chat" sort={sort} onSort={onSort} align="start" />
         <span className="head-cell waterfall-head">{props.metric === "memory" ? "Memory" : "CPU"}, last 5 min</span>
         {columns.map((column) => (
           <HeaderCell key={column} label={COLUMNS[column].label} column={column} sort={sort} onSort={onSort} align="right" />
@@ -120,30 +121,42 @@ function ProcessRow({
 }
 
 function cell(column: ColumnId, proc: Proc, now: number): string {
-  if (column === "pid") return String(proc.pid);
+  if (column === "pid") return proc.containerId ? "" : String(proc.pid);
   if (column === "age") return since(proc.startedAt, now);
   return COLUMNS[column].format(COLUMNS[column].value(proc));
 }
 
-/** Who is responsible; a click narrows the list to everything they are running. */
+/** Which agent or app, and which chat; a click on either narrows the list to everything that owner is running. */
 function Owner({ group, onOwner }: { group: Group; onOwner: (id: string) => void }) {
-  const isAgent = group.kind === "agent" || group.kind === "orphaned";
-  const workspace = group.agent?.workspace;
-  const note = group.kind === "orphaned" ? "agent exited" : workspace && !group.title.endsWith(` in ${workspace}`) ? workspace : null;
+  const chat = chatTitle(group);
+  const narrow = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    onOwner(group.id);
+  };
   return (
-    <button
-      type="button"
-      className={isAgent ? "owner-cell agent" : "owner-cell"}
-      title={[group.title, group.subtitle].filter(Boolean).join("\n")}
-      onClick={(event) => {
-        event.stopPropagation();
-        onOwner(group.id);
-      }}
-    >
-      <Icon iconKey={group.icon} height={14} />
-      <span className="owner-title">{group.title}</span>
-      {note && <span className={group.kind === "orphaned" ? "role warn" : "role"}>{note}</span>}
-    </button>
+    <>
+      <button type="button" className={group.agentName ? "owner-cell agent" : "owner-cell"} title={ownerName(group)} onClick={narrow}>
+        <Icon iconKey={group.icon} height={14} />
+        <span className="owner-title">{ownerName(group)}</span>
+      </button>
+      {chat ? (
+        <button
+          type="button"
+          className="owner-cell agent"
+          title={[chat, group.kind === "orphaned" ? group.subtitle : group.agent?.branch].filter(Boolean).join("\n")}
+          onClick={narrow}
+        >
+          <span className="owner-title">{chat}</span>
+          {group.kind === "orphaned" ? (
+            <span className="role warn">agent exited</span>
+          ) : (
+            group.chat?.workspace && <span className="role">{group.chat.workspace}</span>
+          )}
+        </button>
+      ) : (
+        <span />
+      )}
+    </>
   );
 }
 
@@ -162,12 +175,12 @@ function ProcessDetail({ proc, chain }: { proc: Proc; chain: Proc[] }) {
       </div>
       {proc.cwd && (
         <div className="fact">
-          <dt>Folder</dt>
+          <dt>{proc.containerId ? "Project folder" : "Folder"}</dt>
           <dd>{shortPath(proc.cwd)}</dd>
         </div>
       )}
       <div className="fact command">
-        <dt>Command</dt>
+        <dt>{proc.containerId ? "Image" : "Command"}</dt>
         <dd>{proc.command || proc.name}</dd>
       </div>
     </dl>

@@ -39,6 +39,12 @@ export interface SystemFigures {
   loadAverage: number[];
 }
 
+export interface ChatInfo {
+  title: string;
+  workspace?: string;
+  link?: string;
+}
+
 export interface AgentInfo {
   tool: string;
   toolName: string;
@@ -59,6 +65,9 @@ export interface Group {
   title: string;
   subtitle?: string;
   icon: string;
+  /** The agent's product name, for running and exited agents alike. */
+  agentName?: string;
+  chat?: ChatInfo;
   agent?: AgentInfo;
   folder?: string;
   cpuPct: number;
@@ -95,6 +104,8 @@ export interface Proc {
   command: string;
   startedAt: number;
   killable: boolean;
+  /** Set for a container inside OrbStack; its pid is a made-up negative number. */
+  containerId?: string;
   /** Absent while the process has stayed idle or small. */
   cpuHistory?: number[];
   memoryHistory?: number[];

@@ -16,7 +16,7 @@ import {
   TAB_COLUMNS,
 } from "./model";
 import { bytesShort, integer, pct } from "./format";
-import type { Metric, Proc, Snapshot } from "./types";
+import type { Group, Metric, Proc, Snapshot } from "./types";
 import { useSnapshot } from "./useSnapshot";
 
 const TABS: { id: Metric; label: string }[] = [
@@ -140,7 +140,7 @@ export function App() {
 
   const sortBy = (column: SortColumn) =>
     setSort((current) =>
-      current.column === column ? { column, descending: !current.descending } : { column, descending: column !== "name" && column !== "owner" },
+      current.column === column ? { column, descending: !current.descending } : { column, descending: column !== "name" && column !== "agent" && column !== "chat" },
     );
 
   const openMenu = (event: React.MouseEvent, target: Selection) => {
@@ -269,6 +269,12 @@ function Segmented<T extends string>({
   );
 }
 
+function openChat(owner: Group | undefined): MenuEntry[] {
+  if (!owner?.chat?.link) return [];
+  const url = `/api/open-chat?owner=${encodeURIComponent(owner.id)}`;
+  return [{ label: "Open Chat in Conductor", action: () => fetch(url, { method: "POST" }) }];
+}
+
 function menuFor(
   target: NonNullable<Selection>,
   snapshot: Snapshot,
@@ -288,10 +294,21 @@ function menuFor(
             "separator" as const,
           ]
         : []),
+      ...(proc.containerId
+        ? [
+            {
+              label: "Stop Container",
+              action: () => fetch(`/api/stop-container?id=${proc.containerId}`, { method: "POST" }),
+              danger: true,
+            },
+            "separator" as const,
+          ]
+        : []),
+      ...openChat(snapshot.groups.find((g) => g.id === proc.groupId)),
       { label: "Show Everything From This Owner", action: () => showOwner(proc.groupId) },
       ...(proc.cwd ? [{ label: "Show Folder in Finder", action: () => reveal(proc.cwd as string) }] : []),
-      { label: "Copy Command", action: () => copy(proc.command || proc.name) },
-      { label: `Copy PID ${proc.pid}`, action: () => copy(String(proc.pid)) },
+      { label: proc.containerId ? "Copy Image Name" : "Copy Command", action: () => copy(proc.command || proc.name) },
+      ...(proc.containerId ? [] : [{ label: `Copy PID ${proc.pid}`, action: () => copy(String(proc.pid)) }]),
     ];
   }
   const group = snapshot.groups.find((g) => g.id === target.id);
@@ -310,6 +327,7 @@ function menuFor(
           "separator" as const,
         ]
       : []),
+    ...openChat(group),
     { label: "Show Its Processes", action: () => showOwner(group.id) },
     ...(group.folder ? [{ label: "Show Folder in Finder", action: () => reveal(group.folder as string) }] : []),
     ...(group.agent?.branch ? [{ label: "Copy Branch", action: () => copy(group.agent?.branch ?? "") }] : []),

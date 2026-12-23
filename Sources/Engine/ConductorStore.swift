@@ -12,6 +12,8 @@ struct ConductorSession {
     var directoryName: String?
     var branch: String?
     var workspacePath: String?
+    /// Opens the chat in Conductor.
+    var link: String?
 }
 
 /// Read-only view of Conductor's sessions, refreshed at most every few seconds.
@@ -43,9 +45,8 @@ final class ConductorStore {
         sqlite3_busy_timeout(db, 200)
         let query = """
         select s.id, s.title, s.status, s.model, s.agent_type, s.estimated_cost_usd, s.context_used_percent,
-               w.workspace_name, w.directory_name, w.branch, w.workspace_path
+               w.workspace_name, w.directory_name, w.branch, w.workspace_path, s.workspace_id
         from sessions s left join workspaces w on w.id = s.workspace_id
-        where s.closed_at is null
         """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
@@ -60,7 +61,8 @@ final class ConductorStore {
                 title: text(statement, 1), status: text(statement, 2), model: text(statement, 3),
                 agentType: text(statement, 4), costUsd: double(statement, 5), contextPct: double(statement, 6),
                 workspaceName: text(statement, 7), directoryName: text(statement, 8), branch: text(statement, 9),
-                workspacePath: text(statement, 10)
+                workspacePath: text(statement, 10),
+                link: text(statement, 11).map { "conductor://workspace?id=\($0)&session=\(id)" }
             )
         }
         cache = fresh

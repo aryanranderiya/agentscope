@@ -7,6 +7,8 @@ public final class Monitor {
     private let source: SampleSource
     private let conductor = ConductorStore()
     private let git = GitInfo()
+    private let containerStore = ContainerStore()
+    private let worktrees = SubagentWorktrees()
     private var previous: RawSample?
     private var cpuHistory = Ring<CPUPoint>(capacity: Monitor.historyLength)
     private var pressureHistory = Ring<PressurePoint>(capacity: Monitor.historyLength)
@@ -34,10 +36,15 @@ public final class Monitor {
         let interval = previous.map { Double(sample.takenAtNs &- $0.takenAtNs) / 1e9 } ?? 0
         let before = Dictionary(previous?.processes.map { ($0.pid, $0) } ?? [], uniquingKeysWith: { first, _ in first })
         let classifications = classify(sample.processes)
-        let attribution = Attribution(sample: sample, classifications: classifications, conductor: conductor, git: git, myUid: myUid)
+        var attribution = Attribution(sample: sample, classifications: classifications, conductor: conductor, git: git, myUid: myUid)
+        let containers = containerStore.containers
+        let host = containers.isEmpty ? nil : sample.processes.first { $0.name == "OrbStack Helper" && $0.args.contains("vmgr") }
+        for container in containers {
+            attribution.assign(container, host: host?.pid, worktrees: worktrees, conductor: conductor, git: git)
+        }
 
         var processes: [Process] = []
-        processes.reserveCapacity(sample.processes.count)
+        processes.reserveCapacity(sample.processes.count + containers.count)
         for raw in sample.processes {
             let old = before[raw.pid].flatMap { $0.startedAtSec == raw.startedAtSec ? $0 : nil }
             // A process missing from the previous sample started since, so everything it has used is from this interval.
@@ -47,10 +54,14 @@ public final class Monitor {
                 return Double(now - then) / interval
             }
             let classification = classifications[raw.pid]!
-            let cpuPct = rate(raw.cpuTimeNs, old?.cpuTimeNs) / 1e9 * 100
-            let key = ProcessKey(raw)
-            processCPU[key, default: Ring(capacity: Self.historyLength)].append(cpuPct.rounded())
-            processMemory[key, default: Ring(capacity: Self.historyLength)].append(raw.footprintBytes)
+            var cpuPct = rate(raw.cpuTimeNs, old?.cpuTimeNs) / 1e9 * 100
+            var memory = raw.footprintBytes
+            if raw.pid == host?.pid {
+                // The virtual machine's figures include every container listed beside it; leave it only what is its own.
+                cpuPct = max(0, cpuPct - containers.reduce(0) { $0 + $1.cpuPct })
+                memory -= min(memory, containers.reduce(0) { $0 + $1.memoryBytes })
+            }
+            let history = record(ProcessKey(pid: raw.pid, startedAt: raw.startedAtSec), cpu: cpuPct, memory: memory)
             processes.append(Process(
                 pid: raw.pid, ppid: raw.ppid, name: classification.label,
                 role: classification.role, icon: classification.icon,
@@ -58,7 +69,7 @@ public final class Monitor {
                 isCommand: attribution.isCommand.contains(raw.pid),
                 user: userName(raw.uid),
                 cpuPct: cpuPct,
-                memoryBytes: raw.footprintBytes,
+                memoryBytes: memory,
                 powerWatts: rate(raw.energyNj, old?.energyNj) / 1e9,
                 diskReadPerSec: rate(raw.diskReadBytes, old?.diskReadBytes),
                 diskWritePerSec: rate(raw.diskWrittenBytes, old?.diskWrittenBytes),
@@ -68,11 +79,21 @@ public final class Monitor {
                 command: raw.args.joined(separator: " "),
                 startedAt: raw.startedAtSec,
                 killable: raw.uid == myUid && raw.pid != myPid && raw.pid > 1,
-                cpuHistory: processCPU[key]!.values.contains { $0 >= Self.notableCPU } ? processCPU[key]!.values : nil,
-                memoryHistory: raw.footprintBytes >= Self.notableMemory ? processMemory[key]!.values : nil
+                cpuHistory: history.cpu, memoryHistory: history.memory
             ))
         }
-        let live = Set(sample.processes.map(ProcessKey.init))
+        for container in containers {
+            let history = record(ProcessKey(pid: container.listId, startedAt: container.createdAt), cpu: container.cpuPct, memory: container.memoryBytes)
+            processes.append(Process(
+                pid: container.listId, ppid: host?.pid ?? 0, name: container.name, icon: Classifier.icon(image: container.image),
+                groupId: attribution.groupId[container.listId]!, isCommand: attribution.isCommand.contains(container.listId),
+                user: "container", cpuPct: container.cpuPct, memoryBytes: container.memoryBytes, powerWatts: 0, diskReadPerSec: 0,
+                diskWritePerSec: 0, threads: container.threads, idleWakeupsPerSec: 0, cwd: container.folder,
+                command: container.image, startedAt: container.createdAt, killable: false, containerId: container.id,
+                cpuHistory: history.cpu, memoryHistory: history.memory
+            ))
+        }
+        let live = Set(processes.map { ProcessKey(pid: $0.pid, startedAt: $0.startedAt) })
         processCPU = processCPU.filter { live.contains($0.key) }
         processMemory = processMemory.filter { live.contains($0.key) }
 
@@ -82,6 +103,14 @@ public final class Monitor {
             takenAt: Date().timeIntervalSince1970, intervalSec: interval, complete: previous != nil,
             system: system, groups: groups, processes: processes
         )
+    }
+
+    /// Adds a reading to a row's history and returns what is worth drawing of it.
+    private func record(_ key: ProcessKey, cpu: Double, memory: UInt64) -> (cpu: [Double]?, memory: [UInt64]?) {
+        processCPU[key, default: Ring(capacity: Self.historyLength)].append(cpu.rounded())
+        processMemory[key, default: Ring(capacity: Self.historyLength)].append(memory)
+        let cpuValues = processCPU[key]!.values
+        return (cpuValues.contains { $0 >= Self.notableCPU } ? cpuValues : nil, memory >= Self.notableMemory ? processMemory[key]!.values : nil)
     }
 
     /// Naming a process is the costliest step of a tick, so it is redone only when a process is new or has exec'd into something else.
@@ -112,7 +141,7 @@ public final class Monitor {
             groupMemory[seed.id, default: Ring(capacity: Self.historyLength)].append(memory)
             return Group(
                 id: seed.id, kind: seed.kind, title: seed.title, subtitle: seed.subtitle, icon: seed.icon,
-                agent: seed.agent, folder: seed.folder, cpuPct: cpu, memoryBytes: memory,
+                agentName: seed.agentName, chat: seed.chat, agent: seed.agent, folder: seed.folder, cpuPct: cpu, memoryBytes: memory,
                 powerWatts: own.reduce(0) { $0 + $1.powerWatts },
                 diskReadPerSec: own.reduce(0) { $0 + $1.diskReadPerSec },
                 diskWritePerSec: own.reduce(0) { $0 + $1.diskWritePerSec },
@@ -206,11 +235,6 @@ private struct KnownProcess {
 private struct ProcessKey: Hashable {
     let pid: Int32
     let startedAt: Double
-
-    init(_ process: RawProcess) {
-        pid = process.pid
-        startedAt = process.startedAtSec
-    }
 }
 
 struct Ring<Element> {

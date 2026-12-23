@@ -160,6 +160,10 @@ public final class Server {
             reveal(path: query["path"] ?? "", connection: connection)
         case ("POST", "/api/signal"):
             signal(query: query, connection: connection)
+        case ("POST", "/api/stop-container"):
+            stopContainer(id: query["id"] ?? "", connection: connection)
+        case ("POST", "/api/open-chat"):
+            openChat(owner: query["owner"] ?? "", connection: connection)
         case ("GET", _):
             serveStatic(path: components.path, connection: connection)
         default:
@@ -191,6 +195,30 @@ public final class Server {
             return respond(connection, status: 404, body: Data("no such folder".utf8))
         }
         DispatchQueue.main.async { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path) }
+        respond(connection, status: 200, type: "application/json", body: Data("{\"ok\":true}".utf8))
+    }
+
+    private func stopContainer(id: String, connection: NWConnection) {
+        guard latest?.processes.contains(where: { $0.containerId == id }) == true else {
+            return respond(connection, status: 404, body: Data("no such container".utf8))
+        }
+        // Stopping waits for the container to shut down, so it must not hold up the server's queue.
+        DispatchQueue.global().async {
+            do {
+                try ContainerStore.stop(id: id)
+                self.queue.async { self.respond(connection, status: 200, type: "application/json", body: Data("{\"ok\":true}".utf8)) }
+            } catch {
+                self.queue.async { self.respond(connection, status: 409, body: Data("\(error)".utf8)) }
+            }
+        }
+    }
+
+    /// Opens an owner's chat in Conductor; the link comes from the snapshot, so a page cannot open arbitrary URLs.
+    private func openChat(owner: String, connection: NWConnection) {
+        guard let link = latest?.groups.first(where: { $0.id == owner })?.chat?.link.flatMap(URL.init(string:)) else {
+            return respond(connection, status: 404, body: Data("no chat for this owner".utf8))
+        }
+        DispatchQueue.main.async { NSWorkspace.shared.open(link) }
         respond(connection, status: 200, type: "application/json", body: Data("{\"ok\":true}".utf8))
     }
 

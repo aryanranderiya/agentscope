@@ -139,7 +139,7 @@ export function HeaderCell({
   column: SortColumn;
   sort: Sort;
   onSort: (column: SortColumn) => void;
-  align: "left" | "right" | "owner";
+  align: "left" | "right" | "start";
 }) {
   const active = sort.column === column;
   if (column === "pid") return <span className="head-cell right">{label}</span>;
